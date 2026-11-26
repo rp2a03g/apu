@@ -2211,6 +2211,34 @@ details.nes-cfg-note > summary { cursor: pointer; }
 }
 .kbd-chip-group--collapsed .kbd-chip-count { display: inline; }
 .kbd-chip-group--collapsed > .kbd-ch-row { display: none; }
+/* パートの畳み(音色モード/トラックモード。keyboard.js _applyPartFold): 声部の 2 行目以降と、音程の無いパートの行 */
+.kbd-ch-row--folded { display: none; }
+.kbd-fold {
+  margin-left: 1px;
+  font-size: 9px;
+  font-weight: 400;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.kbd-fold:hover { color: var(--text); }
+/* 手でまとめた楽器のパート(keyboard.js _openJoinMenu) */
+.kbd-name--joined { text-decoration: underline dotted; text-underline-offset: 2px; }
+.kbd-sample-menu-head { padding: 4px 10px 2px; font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+.kbd-ch-row .kbd-name:has(.kbd-fold) { white-space: nowrap; }
+.kbd-unpitched-toggle {
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 9px;
+  font-weight: 400;
+  border: 1px solid #444;
+  border-radius: 8px;
+  background: #22242e;
+  color: #889;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: middle;
+}
+.kbd-unpitched-toggle--on { background: #3a6ea5; color: #fff; }
 /* 一覧の多段表示(レイアウト設定「一覧を多段」)。列数は一覧の幅÷列幅(ch行1本ぶん。L/R列のある
    HES/GBSは広め)で自動、各列の高さは均等(balance)。それでも収まらなければ.kbd-rowsが縦スクロール */
 .kbd-left--multicol .kbd-rows-inner {

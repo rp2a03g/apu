@@ -80,7 +80,7 @@
   function _cloneableRoll(roll) {
     if (!roll) return undefined;
     const out = {};
-    for (const k of ['frameRate', 'samplesPerFrame', 'sampleRate', 'chips', 'fineTune', 'poolMode', 'drumKinds']) {
+    for (const k of ['frameRate', 'samplesPerFrame', 'sampleRate', 'chips', 'fineTune', 'poolMode', 'drumKinds', 'toneFamilies']) {
       if (roll[k] !== undefined) out[k] = roll[k];
     }
     return out;

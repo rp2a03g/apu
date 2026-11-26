@@ -9984,6 +9984,7 @@
       shouldCancel: () => myToken !== vgmRollToken,
       roll: {
         poolMode: Object.assign({}, vgmPoolModes), // プール式チップの表示モード(Worker内ロール構築用)
+        toneFamilies: Object.assign({}, MML.Emu.ToneFamilies.map), // 楽器の結合表(Worker には localStorage が無いので渡す)
         onRoll: (timeline) => {
           if (myToken !== vgmRollToken) return;
           pushRollTimeline(timeline);
@@ -10145,6 +10146,41 @@
     return map;
   }
 
+  // ── 楽器の結合表(音色モードで、音域ごとに別サンプルを持つ楽器を手で 1 パートにまとめる。Emu.ToneFamilies) ──
+  // 保存はサンプル内容のハッシュ → 代表のハッシュ(localStorage)。同じゲームの別の曲にもそのまま効く。
+  // 表が変わるとレーン(パートの数と番号)が変わるので、ロール・既定割当・行ミュートの写しを作り直す。
+  // ★行ID(レーン番号)に付けてあったユーザーの割当は、番号がずれるぶん別のパートを指すことがある(表示モードの切替と同じ)
+  const TONE_FAMILY_KEY = 'toneFamilies';
+  (() => {
+    let map = {};
+    try { map = JSON.parse(localStorage.getItem(TONE_FAMILY_KEY) || '{}') || {}; } catch (e) { map = {}; }
+    MML.Emu.ToneFamilies.set(map);
+  })();
+  keyboardDisplay.onToneFamily = ({ from, to }) => {
+    const F = MML.Emu.ToneFamilies;
+    const map = Object.assign({}, F.map);
+    const famOf = (h) => map[h] || h;
+    if (to && to.length) {
+      // 相手の代表へ寄せる。どちらかが既にまとめ済みなら、その仲間もいっしょに移す
+      const rep = famOf(to[0]);
+      const movers = new Set([...from, ...to].map(famOf));
+      for (const h of Object.keys(map)) if (movers.has(map[h])) map[h] = rep;
+      for (const h of [...from, ...to]) map[h] = rep;
+    } else {
+      // 解除: このパートの楽器に入っている音色を全部ばらす
+      const gone = new Set(from.map(famOf));
+      for (const h of Object.keys(map)) if (gone.has(map[h])) delete map[h];
+    }
+    try { localStorage.setItem(TONE_FAMILY_KEY, JSON.stringify(map)); } catch (e) { /* ignore */ }
+    F.set(map);
+    if (vgmCaptureMirror && vgmCaptureMirror.token === vgmRollToken && MML.RollBuild) {
+      try { pushRollTimeline(MML.RollBuild.vgm(vgmCaptureMirror.data, vgmCaptureMirror.done, { poolMode: vgmPoolModes })); }
+      catch (e) { console.warn('楽器の結合後のロール再構築に失敗:', e); }
+    }
+    vgmRefreshTonePlan();
+    if (vgmActivePlayer && vgmActivePlayer.refreshLaneMix) vgmActivePlayer.refreshLaneMix();
+  };
+
   // ── プール式PCMチップの音色モード(表示モード 'tone'。Emu.PoolToneVoicer) ──
   // レーン(音色×声部)は曲を取り込むまで決まらないので、PSF のトラックモード(psfRefreshTrackPlan)と同じく
   // 取り込みが終わった時点で「レーン入りのヘッダ」と「パート単位の既定割当」(VGM2MML.tonePlan)を作って持つ。
@@ -10178,7 +10214,7 @@
         const labels = MML.PSF2MML.laneLabels(lanes);
         const copyOf = MML.PSF2MML.copyLanes(d, null, key);
         for (const l of st.vc.lanes) {
-          l.copyOf = copyOf.has(l.index) ? labels[copyOf.get(l.index)].replace(/-d+$/, '') : undefined;
+          l.copyOf = copyOf.has(l.index) ? labels[copyOf.get(l.index)].replace(/-\d+$/, '') : undefined;
           const chId = Plan.chIdForVgmSource(MML.VGM2MML.POOL_TONE_CHIPS[key] + ':' + l.index);
           if (chId) meta[chId] = { laneGroup: l.copyOf || laneName(l, 1), laneCopy: !!l.copyOf };
         }

@@ -828,6 +828,17 @@
   //  - ★左右の位置で「パートそのもの」を分けない: 1 音ごとに左右を振るパートが位置の数だけ割れる
   //    (実測: Chrono Trigger でトラック集中度 58.8% → 38.5%)。声部選びの優先度に使うだけなら、重ならない限り 1 本のまま
   //  - opts.idle: 空きレーンの出力の元(チップごとの表示規約。省略時は PSF と同じ)
+  // ── 楽器の結合表(音域ごとに別サンプルを持つ楽器を、手で 1 つの楽器にまとめる) ──
+  // map: サンプル内容のハッシュ(スナップショットの sampleHash)→ 代表のハッシュ。同じ代表を持つ音色は同じパートになる。
+  // 内容ハッシュなので、同じゲームの別の曲にも同じ結合が効く(音色一覧 src/convert/toneKey.js と同じ考え方)。
+  // 保存と編集は main.js(localStorage)。Worker には roll の引数 toneFamilies で渡す(RollBuild.vgm が set する)。
+  // version: 表が変わるたびに上がる。作り済みのレーン列(RollBuild.poolToneFrames)を捨てる合図
+  Emu.ToneFamilies = {
+    map: {}, version: 0,
+    set(map) { this.map = map || {}; this.version++; },
+    of(hash) { return hash !== null && hash !== undefined ? (this.map[hash] || null) : null; },
+  };
+
   class PoolToneVoicer extends PsfTrackVoicer {
     constructor(opts) {
       super();
@@ -843,7 +854,9 @@
     }
     _groupOf(c) {
       const l = Math.abs(c.panL || 0), r = Math.abs(c.panR || 0);
-      return { group: 's' + (c.sample ? (c.sample.start + ':' + c.sample.end) : (c.noise ? 'n' : 'x')), track: -1,
+      // 手でまとめた楽器(Emu.ToneFamilies)は、サンプルの代わりに代表のハッシュで束ねる
+      const fam = Emu.ToneFamilies.of(c.sampleHash);
+      return { group: fam ? 'f' + fam : 's' + (c.sample ? (c.sample.start + ':' + c.sample.end) : (c.noise ? 'n' : 'x')), track: -1,
                pan: (l + r) > 0 ? Math.atan2(r, l) / (Math.PI / 2) : null };
     }
   }

@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-11-26 22:34:26
+ * Built by tools/build-capture-workers.ps1 at 2026-11-26 23:08:41
  *
  * regsOnly capture worker bundle (psfCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.psfCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.psfCaptureBuiltAt = '2026-11-26 22:34:26';
+  MML.WorkerBundles.psfCaptureBuiltAt = '2026-11-26 23:08:41';
   MML.WorkerBundles.psfCapture = function () {
 /*
  * PSF (Portable Sound Format) 容器 / PS-EXE 解析
@@ -5099,6 +5099,17 @@
   //  - ★左右の位置で「パートそのもの」を分けない: 1 音ごとに左右を振るパートが位置の数だけ割れる
   //    (実測: Chrono Trigger でトラック集中度 58.8% → 38.5%)。声部選びの優先度に使うだけなら、重ならない限り 1 本のまま
   //  - opts.idle: 空きレーンの出力の元(チップごとの表示規約。省略時は PSF と同じ)
+  // ── 楽器の結合表(音域ごとに別サンプルを持つ楽器を、手で 1 つの楽器にまとめる) ──
+  // map: サンプル内容のハッシュ(スナップショットの sampleHash)→ 代表のハッシュ。同じ代表を持つ音色は同じパートになる。
+  // 内容ハッシュなので、同じゲームの別の曲にも同じ結合が効く(音色一覧 src/convert/toneKey.js と同じ考え方)。
+  // 保存と編集は main.js(localStorage)。Worker には roll の引数 toneFamilies で渡す(RollBuild.vgm が set する)。
+  // version: 表が変わるたびに上がる。作り済みのレーン列(RollBuild.poolToneFrames)を捨てる合図
+  Emu.ToneFamilies = {
+    map: {}, version: 0,
+    set(map) { this.map = map || {}; this.version++; },
+    of(hash) { return hash !== null && hash !== undefined ? (this.map[hash] || null) : null; },
+  };
+
   class PoolToneVoicer extends PsfTrackVoicer {
     constructor(opts) {
       super();
@@ -5114,7 +5125,9 @@
     }
     _groupOf(c) {
       const l = Math.abs(c.panL || 0), r = Math.abs(c.panR || 0);
-      return { group: 's' + (c.sample ? (c.sample.start + ':' + c.sample.end) : (c.noise ? 'n' : 'x')), track: -1,
+      // 手でまとめた楽器(Emu.ToneFamilies)は、サンプルの代わりに代表のハッシュで束ねる
+      const fam = Emu.ToneFamilies.of(c.sampleHash);
+      return { group: fam ? 'f' + fam : 's' + (c.sample ? (c.sample.start + ':' + c.sample.end) : (c.noise ? 'n' : 'x')), track: -1,
                pan: (l + r) > 0 ? Math.atan2(r, l) / (Math.PI / 2) : null };
     }
   }
@@ -8777,7 +8790,11 @@
       this.onPreviewChange = null;      // () => void  ON/OFF・割当・ミュートが変わったとき(main.js syncAssignPreview)
       this.spcLiveRows = null;          // () => rows[] SPC再生中のボイス状態(main.js spcPreviewRows)。getLiveChannels()が使う
       this._poolModes = {};             // チャンネルプール式チップの表示モード(chipToken → 'logical'|'phys')
+      this._partUnfolded = new Set();   // 声部を開いているパート(_applyPartFold。既定は畳む)
+      this._showUnpitched = false;      // 音程の無いパートの行を出すか(既定は隠す)
+      try { this._showUnpitched = localStorage.getItem('mml_kbdShowUnpitched') === '1'; } catch (e) { /* ignore */ }
       this.onPoolModeChange = null;     // (chipToken, mode) => void  ヘッダのモード切替
+      this.onToneFamily = null;         // ({from: [hash], to: [hash]|null}) => void  音色モードの楽器の結合/解除(_openJoinMenu)
       this.onSpcMuteChange = null; // (voiceIndex:number, muted:bool) => void
       this.onSpeedChange = null;   // (factor:number) => void  曲切替をまたいで保持する
       this.onMasterVolumeChange = null; // (vol:0〜1) => void  曲切替をまたいで保持する
@@ -10964,6 +10981,7 @@
       this._rollCursor = {};
       this._rebuildDrumLanes();
       this._updateLaneRanges();
+      if (this._rowEls && this._rowsInnerEl) this._applyPartFold(); // 音程の無いパートの判定と行名の説明(音域・音符数)を更新
     }
 
     // ── ライブ表示(追記モード。DESIGN-CAPTURE.md §6) ──────────────────────────
@@ -11239,6 +11257,49 @@
       menu.style.top = Math.round(Math.min(r.bottom + 2, window.innerHeight - menu.offsetHeight - 8)) + 'px';
       this._sampleMenuEl = menu;
       // 次のクリックで閉じる(メニュー内のクリックは上でstopPropagation済み)
+      this._sampleMenuOutside = () => this._closeSampleMenu();
+      setTimeout(() => document.addEventListener('click', this._sampleMenuOutside, { once: true }), 0);
+    }
+
+    // 楽器の結合メニュー(音色モードのパート名を右クリック)。音域ごとに別サンプルを持つ楽器は音色ごとに別パートになるので、
+    // 「このパートは、あのパートと同じ楽器」を手で指定できるようにする。指定はサンプル内容のハッシュで保存する(main.js onToneFamily)
+    _openJoinMenu(anchorEl, key) {
+      this._closeSampleMenu();
+      const me = this._partInfo && this._partInfo.get(key);
+      if (!me || !this.onToneFamily) return;
+      const fams = MML.Emu && MML.Emu.ToneFamilies;
+      const menu = document.createElement('div');
+      menu.className = 'kbd-sample-menu';
+      const head = document.createElement('div');
+      head.className = 'kbd-sample-menu-head';
+      head.textContent = T('{name} を同じ楽器としてまとめる相手', { name: me.name });
+      menu.appendChild(head);
+      const range = (p) => p.pitched ? midiToName(Math.round(p.lo)) + '〜' + midiToName(Math.round(p.hi)) : T('音程なし');
+      const others = [...this._partInfo.entries()].filter(([k, p]) => k !== key && p.chip === me.chip && p.hashes.length && p.pitched > 0);
+      // 音域の近い順(音域別サンプルの相手は隣の音域に居る)
+      const mid = (p) => (p.lo + p.hi) / 2;
+      others.sort((a, b) => Math.abs(mid(a[1]) - mid(me)) - Math.abs(mid(b[1]) - mid(me)));
+      const add = (label, fn, cls) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'kbd-sample-menu-item' + (cls ? ' ' + cls : '');
+        b.textContent = label;
+        b.addEventListener('click', (e) => { e.stopPropagation(); this._closeSampleMenu(); fn(); });
+        menu.appendChild(b);
+      };
+      for (const [, p] of others) add(p.name + '  (' + range(p) + ')', () => this.onToneFamily({ from: me.hashes, to: p.hashes }));
+      if (!others.length) { const none = document.createElement('div'); none.className = 'kbd-sample-menu-head'; none.textContent = T('(相手になるパートがありません)'); menu.appendChild(none); }
+      if (fams && me.hashes.some(h => fams.of(h))) {
+        const sep = document.createElement('div');
+        sep.className = 'kbd-sample-menu-sep';
+        menu.appendChild(sep);
+        add(T('まとめを解除(音色ごとのパートへ戻す)'), () => this.onToneFamily({ from: me.hashes, to: null }));
+      }
+      document.body.appendChild(menu);
+      const r = anchorEl.getBoundingClientRect();
+      menu.style.left = Math.round(Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+      menu.style.top = Math.round(Math.min(r.bottom + 2, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+      this._sampleMenuEl = menu;
       this._sampleMenuOutside = () => this._closeSampleMenu();
       setTimeout(() => document.addEventListener('click', this._sampleMenuOutside, { once: true }), 0);
     }
@@ -12618,10 +12679,120 @@
         if (count) count.textContent = T('({n}ch)', { n: group.querySelectorAll('.kbd-ch-row:not(.kbd-ch-row--copy)').length });
       }
       for (const el of this._rowEls) {
-        const collapsed = !!el.chip && this._chipCollapsed.has(el.chip);
-        // 畳んでいる間は更新を止めているので、開いた行は次のupdate()で必ず描き直させる
-        if (el.collapsed && !collapsed) el.waveSig = '';
-        el.collapsed = collapsed;
+        el.chipCollapsed = !!el.chip && this._chipCollapsed.has(el.chip);
+        this._syncRowCollapsed(el);
+      }
+    }
+    // 行の更新を止めるか(el.collapsed)= 音源ごと畳んでいる、またはパートの畳み(_applyPartFold)で隠れている
+    _syncRowCollapsed(el) {
+      const collapsed = !!(el.chipCollapsed || el.folded);
+      // 畳んでいる間は更新を止めているので、開いた行は次のupdate()で必ず描き直させる
+      if (el.collapsed && !collapsed) el.waveSig = '';
+      el.collapsed = collapsed;
+    }
+
+    // ── パートの畳み(音色モード/PSF のトラックモード。行に laneGroup がある音源) ──────────
+    // レーンは「パート × 声部」で曲によっては数十行になる(和音の声部、打楽器だけのパート)。一覧を読める量にするため:
+    //  - 声部: 同じパート(laneGroup)の 2 行目以降は既定で隠し、先頭行の行名を「S2▸5」(5 行ぶん)にする。
+    //    行名の ▸ / ▾ を押すと開閉(開閉の状態は曲をまたいで覚えない。パート名は曲ごとに変わる)
+    //  - 音程の無いパート: ロールのタイムラインで音程つきの音符が 1 つも無いパート(打楽器・効果音)は既定で隠し、
+    //    音源の見出しに「音程なし n」を出す。押すと表示/非表示(localStorage に保存)
+    //  - 行名の説明(title)に、そのレーンの音域と音符数を添える(「S3」だけでは何の音か分からない)
+    // 隠すのは一覧の行だけ。ミュート・音量・割当・ロールのレーンには触れない(音源の折りたたみと同じ)。
+    // 呼ぶ所: 行の組み直し(_rebuildRows)、ロールのタイムライン更新(setRollTimeline)、開閉の操作
+    _applyPartFold() {
+      const rows = this._rowEls || [];
+      if (!rows.some(el => el.laneGroup)) {
+        for (const g of this._rowsInnerEl.querySelectorAll('.kbd-unpitched-toggle')) g.style.display = 'none';
+        return;
+      }
+      // レーン(行ID)ごとの音符の集計。tones: そのレーンが鳴らした音色の鍵('pcm:<hash>'。src/convert/toneKey.js)
+      const stat = new Map();
+      for (const t of (this._rollTimeline || [])) {
+        let n = 0, pitched = 0, lo = Infinity, hi = -Infinity;
+        const tones = new Set();
+        for (const note of (t.notes || [])) {
+          n++;
+          if (note.tone) tones.add(note.tone);
+          if (note.midi !== null && note.midi !== undefined && !note.drumKey) { pitched++; if (note.midi < lo) lo = note.midi; if (note.midi > hi) hi = note.midi; }
+        }
+        stat.set(t.id, { n, pitched, lo, hi, tones });
+      }
+      this._partInfo = new Map(); // パートの鍵 → { name, chip, lo, hi, pitched, hashes }(楽器の結合メニュー用)
+      const parts = new Map(); // 音源の見出し + パート名 → 行(表示順)
+      for (const el of rows) {
+        if (!el.laneGroup) continue;
+        const key = el.chip + '|' + el.laneGroup;
+        if (!parts.has(key)) parts.set(key, []);
+        parts.get(key).push(el);
+      }
+      const hiddenByChip = new Map();
+      for (const [key, els] of parts) {
+        let n = 0, pitched = 0;
+        for (const el of els) { const s = stat.get(el.id); if (s) { n += s.n; pitched += s.pitched; } }
+        const unpitched = n > 0 && pitched === 0;
+        const hideAll = unpitched && !this._showUnpitched;
+        {
+          let lo = Infinity, hi = -Infinity;
+          const hashes = new Set();
+          for (const el of els) {
+            const s = stat.get(el.id);
+            if (!s) continue;
+            if (s.lo < lo) lo = s.lo;
+            if (s.hi > hi) hi = s.hi;
+            for (const k of s.tones) if (k.indexOf('pcm:') === 0) hashes.add(k.slice(4));
+          }
+          this._partInfo.set(key, { name: els[0].laneGroup, chip: els[0].chip, lo, hi, pitched, hashes: [...hashes] });
+        }
+        const fams = MML.Emu && MML.Emu.ToneFamilies;
+        const info = this._partInfo.get(key);
+        const joined = !!(fams && info.hashes.some(h => fams.of(h)));
+        const canJoin = !!this.onToneFamily && !/^PX/.test(els[0].id) && info.hashes.length > 0;
+        if (unpitched) hiddenByChip.set(els[0].chip, (hiddenByChip.get(els[0].chip) || 0) + els.length);
+        const open = this._partUnfolded.has(key);
+        els.forEach((el, i) => {
+          el.folded = hideAll || (i > 0 && !open);
+          el.row.classList.toggle('kbd-ch-row--folded', el.folded);
+          this._syncRowCollapsed(el);
+          const nameEl = el.row.querySelector('.kbd-name');
+          if (!nameEl) return;
+          if (el.nameBase === undefined) { el.nameBase = nameEl.textContent; el.nameTitleBase = nameEl.title || ''; }
+          // 行名: 先頭行だけ開閉の印を付ける(畳んでいる間は声部番号を外して「S2▸5」)
+          if (i === 0 && els.length > 1) {
+            nameEl.textContent = '';
+            nameEl.appendChild(document.createTextNode(open ? el.nameBase : el.laneGroup));
+            const fold = document.createElement('span');
+            fold.className = 'kbd-fold';
+            fold.textContent = open ? '▾' : '▸' + els.length;
+            fold.title = open ? T('このパートの声部を畳む') : T('このパートの声部を開く({n} 行)', { n: els.length });
+            fold.addEventListener('click', (e) => {
+              e.stopPropagation(); // 行名クリック(注目の固定)と二重に反応させない
+              if (this._partUnfolded.has(key)) this._partUnfolded.delete(key); else this._partUnfolded.add(key);
+              this._applyPartFold();
+            });
+            nameEl.appendChild(fold);
+          } else if (nameEl.textContent !== el.nameBase) nameEl.textContent = el.nameBase;
+          const s = stat.get(el.id);
+          const hint = !s || !s.n ? '' : s.pitched
+            ? T('音域 {lo}〜{hi}・音符 {n}', { lo: midiToName(Math.round(s.lo)), hi: midiToName(Math.round(s.hi)), n: s.pitched })
+            : T('音程なし(打楽器・効果音)・{n} 打', { n: s.n });
+          const joinHint = !canJoin ? '' : (joined ? T('手でまとめた楽器({n} 音色)。', { n: info.hashes.length }) : '') + T('右クリックで、別のパートと同じ楽器としてまとめる');
+          nameEl.title = [hint, joinHint, el.nameTitleBase].filter(Boolean).join('\n');
+          nameEl.classList.toggle('kbd-name--joined', joined);
+          if (canJoin && !el.joinWired) {
+            el.joinWired = true;
+            nameEl.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); this._openJoinMenu(nameEl, key); });
+          }
+        });
+      }
+      for (const group of this._rowsInnerEl.querySelectorAll('.kbd-chip-group')) {
+        const tog = group.querySelector('.kbd-unpitched-toggle');
+        if (!tog) continue;
+        const n = hiddenByChip.get(group.dataset.chip || '') || 0;
+        tog.style.display = n ? 'inline-block' : 'none';
+        tog.textContent = T('音程なし {n}', { n });
+        tog.classList.toggle('kbd-unpitched-toggle--on', !!this._showUnpitched);
+        tog.title = this._showUnpitched ? T('音程の無いパート(打楽器・効果音)の行を隠す') : T('音程の無いパート(打楽器・効果音)の行を表示する');
       }
     }
 
@@ -12705,6 +12876,17 @@
                 if (this.onPoolModeChange) this.onPoolModeChange(disp.pool, mode);
               });
               headerRow.appendChild(sw);
+              // 音程の無いパートの行の表示/非表示(_applyPartFold が件数と表示を決める)
+              const up = document.createElement('span');
+              up.className = 'kbd-unpitched-toggle';
+              up.style.display = 'none';
+              up.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this._showUnpitched = !this._showUnpitched;
+                try { localStorage.setItem('mml_kbdShowUnpitched', this._showUnpitched ? '1' : '0'); } catch (err) { /* ignore */ }
+                this._applyPartFold();
+              });
+              headerRow.appendChild(up);
             }
             group.appendChild(headerRow);
           }
@@ -12837,6 +13019,7 @@
       }
       this._rebuildCopyRows('nsf'); // 複製行(割当の copyOf)を元の行の直下へ作り直す
       this._refreshAssignUi(); // part列の文字・スキップ減光・重複警告を新しい行へ反映
+      this._applyPartFold(); // パートの畳み(声部・音程の無いパート)を新しい行へ反映(行名の説明を足すので _attachSpotlight の後)
       this._renderMuteAllBtn();
       this._renderVolResetBtn();
       this._applySpotlightClasses(); // 固定中のスポットライトの目印を新しい行へ復元
@@ -17079,6 +17262,8 @@
     const snapChips = ['sn', 'ym2612', 'ym2610fm', 'ym2151', 'ym2203fm', 'ym2608fm', 'ga20', 'k007232', 'k054539', 'msm5205', 'segapcm', 'c140', 'c352', 'okim6258', 'qsound', 'cps3', 'zsg2', 'es5505', 'okim6295', 'multipcm', 'pwm', 'rf5c164', 'rf5c68'];
     const chipToken = { sn: 'sn76489' };
     const poolMode = (opts && opts.poolMode) || {};
+    // 楽器の結合表(Worker では roll の引数で届く。メインスレッドでは main.js が直接 set 済みで、ここへは渡さない)
+    if (opts && opts.toneFamilies && MML.Emu.ToneFamilies && MML.Emu.ToneFamilies.map !== opts.toneFamilies) MML.Emu.ToneFamilies.set(opts.toneFamilies);
     for (const key of snapChips) {
       if (!data[key]) continue;
       const token = chipToken[key] || key;
@@ -17151,8 +17336,10 @@
     const Emu = MML.Emu;
     if (!d || !Array.isArray(d.snapshots) || !Emu.PoolToneVoicer || !(Emu.POOL_CHIP_CHANNELS && Emu.POOL_CHIP_CHANNELS[key])) return null;
     let S = d.__toneState;
-    if (!S) {
-      Object.defineProperty(d, '__toneState', { value: { vc: new Emu.PoolToneVoicer(), out: [] }, configurable: true, writable: true });
+    // 楽器の結合表(Emu.ToneFamilies)が変わったら、レーンを曲の頭から作り直す(パートの数も番号も変わる)
+    const famVer = Emu.ToneFamilies ? Emu.ToneFamilies.version : 0;
+    if (!S || S.famVer !== famVer) {
+      Object.defineProperty(d, '__toneState', { value: { vc: new Emu.PoolToneVoicer(), out: [], famVer }, configurable: true, writable: true });
       S = d.__toneState;
     }
     for (let i = S.out.length; i < d.snapshots.length; i++) {

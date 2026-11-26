@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-11-26 22:34:26
+ * Built by tools/build-capture-workers.ps1 at 2026-11-26 23:08:41
  *
  * regsOnly capture worker bundle (spcCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.spcCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.spcCaptureBuiltAt = '2026-11-26 22:34:26';
+  MML.WorkerBundles.spcCaptureBuiltAt = '2026-11-26 23:08:41';
   MML.WorkerBundles.spcCapture = function () {
 /*
  * SPC (SNES-SPC700 Sound File) v0.30 ヘッダ / ID666 タグ解析
@@ -6147,6 +6147,8 @@
     const snapChips = ['sn', 'ym2612', 'ym2610fm', 'ym2151', 'ym2203fm', 'ym2608fm', 'ga20', 'k007232', 'k054539', 'msm5205', 'segapcm', 'c140', 'c352', 'okim6258', 'qsound', 'cps3', 'zsg2', 'es5505', 'okim6295', 'multipcm', 'pwm', 'rf5c164', 'rf5c68'];
     const chipToken = { sn: 'sn76489' };
     const poolMode = (opts && opts.poolMode) || {};
+    // 楽器の結合表(Worker では roll の引数で届く。メインスレッドでは main.js が直接 set 済みで、ここへは渡さない)
+    if (opts && opts.toneFamilies && MML.Emu.ToneFamilies && MML.Emu.ToneFamilies.map !== opts.toneFamilies) MML.Emu.ToneFamilies.set(opts.toneFamilies);
     for (const key of snapChips) {
       if (!data[key]) continue;
       const token = chipToken[key] || key;
@@ -6219,8 +6221,10 @@
     const Emu = MML.Emu;
     if (!d || !Array.isArray(d.snapshots) || !Emu.PoolToneVoicer || !(Emu.POOL_CHIP_CHANNELS && Emu.POOL_CHIP_CHANNELS[key])) return null;
     let S = d.__toneState;
-    if (!S) {
-      Object.defineProperty(d, '__toneState', { value: { vc: new Emu.PoolToneVoicer(), out: [] }, configurable: true, writable: true });
+    // 楽器の結合表(Emu.ToneFamilies)が変わったら、レーンを曲の頭から作り直す(パートの数も番号も変わる)
+    const famVer = Emu.ToneFamilies ? Emu.ToneFamilies.version : 0;
+    if (!S || S.famVer !== famVer) {
+      Object.defineProperty(d, '__toneState', { value: { vc: new Emu.PoolToneVoicer(), out: [], famVer }, configurable: true, writable: true });
       S = d.__toneState;
     }
     for (let i = S.out.length; i < d.snapshots.length; i++) {
