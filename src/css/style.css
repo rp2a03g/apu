@@ -3549,6 +3549,12 @@ details.nes-cfg-note > summary { cursor: pointer; }
 .mixd-sources { max-height: 9.5em; overflow-y: auto; }
 .mixd-sources .metro-row { gap: 6px; }
 .mixd-sources select { flex: none; max-width: 150px; }
+/* 曲の採譜のロール(聴き比べと手直し) */
+.mixd-roll { display: block; width: 100%; height: 230px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); cursor: pointer; touch-action: none; }
+.mixd-pos { display: block; width: 100%; margin: 4px 0; }
+.mixd-bar { gap: 6px; margin-top: 4px; }
+.mixd-bar select { flex: none; }
+.mixd-bar button:disabled { opacity: 0.4; cursor: default; }
 .dict-modal { width: min(760px, 96vw); }
 .dict-body { overflow-y: auto; }
 .dict-cols { display: flex; gap: 16px; flex-wrap: wrap; }

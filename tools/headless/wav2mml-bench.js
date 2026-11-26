@@ -14,6 +14,8 @@
  *   低音帯  … 遮断(多重音の最低声部から決める)より下を単音検出 対 C(再現/適合)。[]内は決めた遮断Hz
  *   低音線  … 声部分けの bass 対 C(再現)。帯域で切らない方式との比較用
  *   打点    … drumOnsets 対 D(F)
+ *   種類    … 一致した打点のうち、種類(hat/snare/kick)が正解と合った割合。正解は D の音符番号で決める
+ *              (n1〜3=hat、n4〜7=snare、n8〜=kick。自作 6 曲の書き方に合わせた決め打ち)
  *
  * ★基準値(BASELINE)から 3 ポイント以上落ちたら失敗(終了コード 1)。方式を変えて良くなったら基準値を更新する。
  * ★自作 6 曲はしきい値を決めるのにも使っている(=甘い)。サンプル音源や実録音の精度はこの数字より大きく落ちる。
@@ -24,10 +26,10 @@ const path = require('path');
 const { load, ROOT } = require('./load');
 
 const TOL = 0.05, SR = 48000, SEC = 30;
-// [全体F, 旋律 再現, 低音帯 再現, 打点F](%)
+// [全体F, 旋律 再現, 低音帯 再現, 打点F, 打点の種類](%)
 const BASELINE = {
-  hoshi_kouro: [78, 87, 99, 99], choi_melody: [74, 73, 100, 90], dennou_hanabi: [62, 80, 76, 91],
-  iseki_no_kaze: [91, 93, 99, 61], karakuri_bayashi: [76, 88, 96, 95], seien_rush: [57, 49, 99, 95]
+  hoshi_kouro: [74, 96, 99, 97, 98], choi_melody: [71, 75, 100, 94, 97], dennou_hanabi: [61, 89, 76, 95, 99],
+  iseki_no_kaze: [88, 95, 100, 90, 100], karakuri_bayashi: [79, 93, 96, 100, 95], seien_rush: [79, 88, 99, 95, 93]
 };
 
 const argv = process.argv.slice(2);
@@ -62,7 +64,7 @@ function match(est, ref) {
 const n0 = v => v.toFixed(0).padStart(3);
 
 let fail = 0;
-console.log('曲                 全体F | 旋律 再現/適合 | 低音帯 再現/適合 [遮断] | 低音線 再現 | 打点F | 解析ms');
+console.log('曲                 全体F | 旋律 再現/適合 | 低音帯 再現/適合 [遮断] | 低音線 再現 | 打点F | 種類 | 解析ms');
 for (const file of files) {
   const src = fs.readFileSync(file, 'utf8');
   const c = MML.Mml.compile(src), FR = c.frameRate || 60.0988;
@@ -85,7 +87,7 @@ for (const file of files) {
     }
   }
   const drum = [];
-  for (const n of (c.noteList.D || [])) if (n.note != null && n.kind === 'note' && !n.joined && n.startFrame / FR < durSec) drum.push({ midi: null, startSec: n.startFrame / FR });
+  for (const n of (c.noteList.D || [])) if (n.note != null && n.kind === 'note' && !n.joined && n.startFrame / FR < durSec) drum.push({ midi: null, startSec: n.startFrame / FR, kind: n.note <= 3 ? 'hat' : (n.note <= 7 ? 'snare' : 'kick') });
   const all = [...ref.A, ...ref.B, ...ref.C].sort((a, b) => a.startSec - b.startSec);
 
   const t0 = Date.now();
@@ -95,17 +97,27 @@ for (const file of files) {
   const v = PT.voices(notes, setOpts);
   const cutoff = PT.suggestBassCutoff(v.bass, setOpts);
   const bass = PT.bassBand(x, Object.assign({}, setOpts, { bassCutoffHz: cutoff }));
-  const hits = PT.drumOnsets(x, setOpts);
+  const hits = PT.drumOnsets(x, setOpts, act);
   const ms = Date.now() - t0;
 
   const mAll = match(notes, all), mMel = match(v.melody, ref.A), mBass = match(bass, ref.C), mLine = match(v.bass, ref.C);
   const mDrum = drum.length ? match(hits.map(h => ({ midi: null, startSec: h.timeSec })), drum) : null;
+  let kindOk = 0, kindN = 0;
+  {
+    const used = new Uint8Array(hits.length);
+    for (const r of drum) {
+      let b = -1, bd = TOL;
+      for (let i = 0; i < hits.length; i++) { if (used[i]) continue; const d = Math.abs(hits[i].timeSec - r.startSec); if (d < bd) { bd = d; b = i; } }
+      if (b >= 0) { used[b] = 1; kindN++; if (hits[b].kind === r.kind) kindOk++; }
+    }
+  }
+  const kindPct = kindN ? 100 * kindOk / kindN : 100;
   const name = path.basename(file, '.mml');
-  console.log(`${name.padEnd(18)} ${n0(mAll.F)}  |   ${n0(mMel.R)} / ${n0(mMel.P)}   |    ${n0(mBass.R)} / ${n0(mBass.P)}  [${String(cutoff).padStart(3)}] |     ${n0(mLine.R)}    |  ${mDrum ? n0(mDrum.F) : '  -'}  | ${ms}`);
+  console.log(`${name.padEnd(18)} ${n0(mAll.F)}  |   ${n0(mMel.R)} / ${n0(mMel.P)}   |    ${n0(mBass.R)} / ${n0(mBass.P)}  [${String(cutoff).padStart(3)}] |     ${n0(mLine.R)}    |  ${mDrum ? n0(mDrum.F) : '  -'}  | ${mDrum ? n0(kindPct) : '  -'}  | ${ms}`);
   const base = BASELINE[name];
   if (base && !custom && !Object.keys(setOpts).length) {
-    const got = [mAll.F, mMel.R, mBass.R, mDrum ? mDrum.F : 100];
-    const label = ['全体F', '旋律', '低音帯', '打点'];
+    const got = [mAll.F, mMel.R, mBass.R, mDrum ? mDrum.F : 100, mDrum ? kindPct : 100];
+    const label = ['全体F', '旋律', '低音帯', '打点', '打点の種類'];
     got.forEach((g, i) => { if (g < base[i] - 3) { fail++; console.log(`  ✗ ${label[i]} が基準 ${base[i]} から ${g.toFixed(0)} へ落ちた`); } });
   }
   if (showMml) {

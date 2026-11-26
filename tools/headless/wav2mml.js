@@ -72,16 +72,17 @@ let melody = [], inner = [], bass = [], hits = [];
 if (mixFile) {
   const x = readWav(mixFile);
   log(`${mixFile}: ${(x.length / PT.SAMPLE_RATE).toFixed(1)}s`);
-  const v = PT.voices(PT.notes(PT.multiPitch(x, o), o), o);
+  const act = PT.multiPitch(x, o);
+  const v = PT.voices(PT.notes(act, o), o);
   melody = v.melody; inner = v.inner;
   if (flag('--bass', 'band') === 'line') bass = v.bass;
   else { const cutoff = PT.suggestBassCutoff(v.bass, o); log(`低音の遮断: ${cutoff}Hz`); bass = PT.bassBand(x, Object.assign({}, o, { bassCutoffHz: cutoff })); }
-  hits = PT.drumOnsets(x, o);
+  hits = PT.drumOnsets(x, o, act);
 } else {
   const get = (name) => { if (!stems[name]) return null; const x = readWav(stems[name]); const db = rmsDb(x); log(`${name}: ${stems[name]} ${db.toFixed(1)}dB${db < QUIET_DB ? '(無音として使わない)' : ''}`); return db < QUIET_DB ? null : x; };
   const xb = get('bass'), xo = get('other'), xd = get('drums'), xv = get('vocals');
   if (xb) bass = mono(xb, { fmin: 30, fmax: 400, gateDb: -50 });
-  if (xo) { const v = PT.voices(PT.notes(PT.multiPitch(xo, o), o), Object.assign({}, o, { bassSplitMidi: 0 })); melody = v.melody; inner = v.inner; }
+  if (xo) { const v = PT.voices(PT.notes(PT.multiPitch(xo, o), o), Object.assign({}, o, { bassSplitMidi: 0, bassCovered: 0 })); melody = v.melody; inner = v.inner; }
   if (xv) { inner = melody; melody = mono(xv, { fmin: 100, fmax: 2100 }); }
   if (xd) hits = PT.drumOnsets(xd, o);
 }
