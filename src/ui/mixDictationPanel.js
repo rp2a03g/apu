@@ -37,7 +37,7 @@
   const T   = (key, params) => (MML.I18n ? MML.I18n.t(key, params) : key);
 
   const STORAGE_KEY = 'mml.mixDictation', MAX_RECIPES = 40, QUIET_DB = -50, MAX_EDITS = 2000;
-  const DEFAULT_RECIPE = { roles: {}, threshold: 0.3, drumSensitivity: 2, bassMode: 'band', parts: { A: true, B: true, C: true, D: true }, grid: 16, rests: true, bpm: null, edits: [] };
+  const DEFAULT_RECIPE = { roles: {}, threshold: 0.3, drumSensitivity: 2, bassMode: 'band', kind: 'chip', parts: { A: true, B: true, C: true, D: true }, grid: 16, rests: true, bpm: null, edits: [] };
   const ROLES = [['mix', '混ざった音'], ['bass', 'ベース(ステム)'], ['other', '伴奏(ステム)'], ['vocals', '歌(ステム)'], ['drums', 'ドラム(ステム)'], ['skip', '使わない']];
   const PART_LABELS = { A: '旋律 → A', B: '2声目 → B', C: '低音 → C', D: '打点 → D' };
   const GRID_LABELS = { 4: '4分音符', 8: '8分音符', 12: '3連8分音符', 16: '16分音符', 24: '3連16分音符', 32: '32分音符' };
@@ -73,7 +73,7 @@
     const saved = loadStore()[key];
     const r = JSON.parse(JSON.stringify(DEFAULT_RECIPE));
     if (saved) {
-      for (const k of ['threshold', 'drumSensitivity', 'bassMode', 'grid', 'rests', 'bpm']) if (saved[k] != null) r[k] = saved[k];
+      for (const k of ['threshold', 'drumSensitivity', 'bassMode', 'kind', 'grid', 'rests', 'bpm']) if (saved[k] != null) r[k] = saved[k];
       Object.assign(r.parts, saved.parts || {}); Object.assign(r.roles, saved.roles || {});
       if (Array.isArray(saved.edits)) r.edits = saved.edits.slice(0, MAX_EDITS);
     }
@@ -89,6 +89,8 @@
     if (count === 1) return 'mix';
     const n = name.toLowerCase();
     if (/bass|ベース/.test(n)) return 'bass';
+    // 「ドラム抜き」(no_drums / nodrums / drumless など)は混ざった音として読む。打点はドラムのステムから取る
+    if (/no[ _-]?drums?|drumless|ドラム抜き|ドラムなし/.test(n)) return 'mix';
     if (/drum|ドラム|perc/.test(n)) return 'drums';
     if (/vocal|voice|歌|ボーカル/.test(n)) return 'vocals';
     if (/other|inst|伴奏|accomp|piano|guitar/.test(n)) return 'other';
@@ -179,6 +181,8 @@
     if (!modalEl || busy || !sources.length) return;
     const PT = MML.Input.PolyTranscribe, PD = MML.Input.PitchDetect, NS = MML.Input.NoteSegment;
     const o = { threshold: recipe.threshold, drumSensitivity: recipe.drumSensitivity };
+    // 生楽器・バンドの曲: 太鼓の胴鳴り(半音の塊)と、明るい音色の高い倍音(2 本以上まとまって立つ)を音符にしない
+    if (recipe.kind === 'band') { o.clusterCount = 3; o.ghostHigh = 3; }
     const mono = (x, det) => {
       const { frames } = PD.analyze(x, PT.SAMPLE_RATE, Object.assign({}, NS.PRESETS.instrument.detect, det));
       return NS.segment(frames, Object.assign({}, NS.PRESETS.instrument.segment, { keySnap: false, midiMin: 24 })).notes;
@@ -194,7 +198,8 @@
         if (!s.bassCache || s.bassCache.cutoff !== cutoff) s.bassCache = { cutoff, notes: PT.bassBand(s.x, { bassCutoffHz: cutoff }) };
         bass = bass.concat(s.bassCache.notes);
       }
-      hits = hits.concat(PT.drumOnsets(s.x, o, s.act));
+      // ドラムだけのファイルも渡されていれば、打点はそちらから取る(混ざった音のほうは「ドラム抜き」として使う)
+      if (!by('drums').length) hits = hits.concat(PT.drumOnsets(s.x, o, s.act));
     }
     for (const s of by('other')) {
       const v = PT.voices(PT.notes(s.act, o), Object.assign({}, o, { bassSplitMidi: 0, bassCovered: 0 }));
@@ -529,6 +534,11 @@
     };
     els.thr = slider(T('音符のしきい値'), 'threshold', 0.1, 1, 0.05, T('小さいほど弱い音も音符にします(誤検出も増えます)。大きいほど確かな音だけ残ります'));
     els.sens = slider(T('打点の感度'), 'drumSensitivity', 1.2, 6, 0.2, T('小さいほど打点を多く拾います。音程楽器の発音まで打点になるときは上げます'));
+    const rKind = row(T('曲の種類'));
+    els.kind = document.createElement('select');
+    for (const [v, label] of [['chip', T('チップ音源・シンセ')], ['band', T('生楽器・バンド(太鼓の胴鳴りと倍音の影を落とす)')]]) { const o = document.createElement('option'); o.value = v; o.textContent = label; els.kind.appendChild(o); }
+    els.kind.addEventListener('change', () => { recipe.kind = els.kind.value; saveRecipe(); derive(); });
+    rKind.appendChild(els.kind); secDet.appendChild(rKind);
     const rBass = row(T('低音の取り方'));
     els.bassMode = document.createElement('select');
     for (const [v, label] of [['band', T('帯域で切る(誤検出が少ない)')], ['line', T('いちばん下の声部(高い音まで動くベース向け)')]]) { const o = document.createElement('option'); o.value = v; o.textContent = label; els.bassMode.appendChild(o); }
@@ -646,6 +656,7 @@
     els.thr.inp.value = String(recipe.threshold); els.thr.lab.textContent = String(recipe.threshold);
     els.sens.inp.value = String(recipe.drumSensitivity); els.sens.lab.textContent = String(recipe.drumSensitivity);
     els.bassMode.value = recipe.bassMode;
+    els.kind.value = recipe.kind;
     els.grid.value = String(recipe.grid);
     els.rests.checked = !!recipe.rests;
   }
@@ -653,7 +664,7 @@
   function syncBusy() {
     if (!modalEl) return;
     if (els.ok) els.ok.disabled = busy || !result;
-    for (const c of [els.bassMode, els.grid, els.rests, els.bpm, els.bpmEst, els.thr && els.thr.inp, els.sens && els.sens.inp, els.bPlay, els.playMode, els.pos]) if (c) c.disabled = busy;
+    for (const c of [els.bassMode, els.kind, els.grid, els.rests, els.bpm, els.bpmEst, els.thr && els.thr.inp, els.sens && els.sens.inp, els.bPlay, els.playMode, els.pos]) if (c) c.disabled = busy;
     if (els.selInfo) syncSel();
   }
 

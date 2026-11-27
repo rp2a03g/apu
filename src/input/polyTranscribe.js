@@ -200,8 +200,11 @@
     threshold: 0.3,      // 全体の基準(活性の 99 パーセンタイル)に対する音符のしきい値。小さいほど弱い音も拾う
     frameRel: 0.2,       // その瞬間の最大に対するしきい値。小さいほど同時に鳴る弱い声部を拾う
     onsetBack: 0.25,     // 発音時刻を、出だしの山のこの倍率まで前へさかのぼる(立ち上がりの柔らかい音色の遅れを直す)。0 で切る
-    minFrames: 4,        // これ未満(1/60 秒単位)の音符は捨てる(3 だと打点の瞬間のにじみが音符になる)
+    clusterCount: 0,     // 塊のふるい: 上下 3 半音のうちこの個数以上が clusterRatio 倍を超える瞬間は音符にしない。0 で切る
+    clusterRatio: 0.5,
+    minFrames: 4,       // これ未満(1/60 秒単位)の音符は捨てる(3 だと打点の瞬間のにじみが音符になる)
     ghostRatio: 0.5,     // 倍音の位置(+12/+19/+24)で下の音が鳴っている間だけ立つ音が、下の音のこの倍率未満なら倍音の影として捨てる。0 で切る
+    ghostHigh: 0,        // 同じく第 5〜12 倍音の位置(+28〜+43)。下の音と同時に鳴り始め、2 本以上まとまって立った時だけ。0 で切る
     reattack: 1.7,       // 同音連打: いったん落ちてからこの倍率以上に立ち上がったら切る
     bassCutoffHz: 250,   // 低音の遮断。suggestBassCutoff が曲から決める
     bassFminHz: 35,
@@ -308,6 +311,15 @@
     const thr = base * o.threshold;
     const fmax = new Float32Array(T);
     for (let t = 0; t < T; t++) { let m = 0; for (let p = 0; p < NP; p++) if (P[t * NP + p] > m) m = P[t * NP + p]; fmax[t] = m; }
+    // 塊: 上下 3 半音のうち clusterCount 個以上が自分の clusterRatio 倍を超える瞬間は、音高の無い音
+    // (スネアやタムの胴鳴り、歪んだ音の濁り)が半音の並びへにじんだものとみなして音符にしない
+    const CW = 3, cl = o.clusterCount > 0 ? new Uint8Array(T * NP) : null;
+    if (cl) for (let t = 0; t < T; t++) for (let p = 1; p < NP; p++) {
+      const q = P[t * NP + p]; if (q <= thr) continue;
+      let c = 0;
+      for (let d = -CW; d <= CW; d++) { const r = p + d; if (d && r >= 1 && r < NP && P[t * NP + r] > q * o.clusterRatio) c++; }
+      if (c >= o.clusterCount) cl[t * NP + p] = 1;
+    }
     const out = [];
     let lastEnd = 0;   // 同じ音高の前の音符の終わり(push のたびに更新。音高が変わる所で 0 に戻す)
     const push = (p, on, end, sum) => {
@@ -329,8 +341,8 @@
       for (let t = 0; t <= T; t++) {
         const q = t < T ? P[t * NP + p] : 0;
         // 半音隣より大きい山だけ採る(隣の音高へのにじみを音符にしない)
-        const act1 = t < T && q > thr && q > fmax[t] * o.frameRel
-          && q >= (p > 0 ? P[t * NP + p - 1] : 0) && q >= (p < NP - 1 ? P[t * NP + p + 1] : 0);
+        const act1 = t < T && q > thr && q > fmax[t] * o.frameRel && !(cl && cl[t * NP + p])
+          && q >=(p > 0 ? P[t * NP + p - 1] : 0) && q >= (p < NP - 1 ? P[t * NP + p + 1] : 0);
         if (act1) {
           if (on < 0) { on = t; peak = q; lo = q; sum = 0; }
           else {
@@ -350,6 +362,21 @@
     if (o.ghostRatio > 0) {
       const byMidi = new Map();
       for (const n of out) { if (!byMidi.has(n.midi)) byMidi.set(n.midi, []); byMidi.get(n.midi).push(n); }
+      // 高い倍音(第 5〜12): 明るい音色(歪んだベース、金管、鋸波)は上の倍音が強く、2 半音おきに並んで旋律に化ける。
+      // ★本物の旋律もベースと同時に 2 オクターブ上で鳴り始める(チップ曲で旋律が 95 → 59% まで落ちた)。倍音は 1 本だけ
+      //   立つことが少ないので、同じ下の音に対して同時に 2 本以上立った時だけ影とみなす
+      let high = null;
+      if (o.ghostHigh > 0) {
+        high = new Set();
+        for (const m of out) {
+          const fam = [];
+          for (const d of [28, 31, 34, 36, 38, 40, 42, 43]) {
+            const up = byMidi.get(m.midi + d); if (!up) continue;
+            for (const n of up) if (Math.abs(n.f0 - m.f0) <= 3 && n.f1 <= m.f1 + 2 && n.amp < m.amp * o.ghostHigh) fam.push(n);
+          }
+          if (fam.length >= 2) for (const n of fam) high.add(n);
+        }
+      }
       res = out.filter(n => {
         for (const d of [12, 19, 24]) {
           const lower = byMidi.get(n.midi - d); if (!lower) continue;
@@ -357,6 +384,7 @@
             if (n.f0 >= m.f0 - 2 && n.f1 <= m.f1 + 2 && n.amp < m.amp * o.ghostRatio) return false;
           }
         }
+        if (high && high.has(n)) return false;
         return true;
       });
     }

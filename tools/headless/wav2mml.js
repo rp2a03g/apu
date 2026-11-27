@@ -9,7 +9,11 @@
  *   外で分けたステムを渡すと、bass は低音(帯域で切らず単音検出)、other は旋律と 2 声目、drums は打点、
  *   vocals は単音検出で旋律(A)になり、other の旋律は B へ回る。-50dB 未満のステムは無音として使わない。
  *
+ *   <曲.wav> と --drums-stem を一緒に渡すと、音程は曲.wav(ドラム抜きを渡す)、打点は drums から取る。
+ *   シンセの曲は分離ツールがベースを other へ入れてしまうことが多く、bass / other を別々に使うより、
+ *   ドラム以外を足し戻した 1 本をこの形で渡すほうが取れる。
  *   --bass   band=遮断より下を単音検出(既定。誤検出が少ない) / line=多重音の最低声部(高い音域まで動くベース向け)
+ *   --band   生楽器・バンドの曲(太鼓の胴鳴りと高い倍音の影を音符にしない。clusterCount=3,ghostHigh=3 と同じ)
  *   --set    しきい値を直接指定(src/input/polyTranscribe.js の DEFAULTS。例: --set threshold=0.5,drumSensitivity=3)
  *
  * 入力は PCM WAV(16/24bit・32bit float、モノ/ステレオ、任意レート)。MP3 等はブラウザ側で読む。
@@ -59,6 +63,7 @@ if (!mixFile && !stems.bass && !stems.other && !stems.drums && !stems.vocals) {
 }
 const o = {};
 for (const kv of (flag('--set', '') || '').split(',').filter(Boolean)) { const [k, v] = kv.split('='); o[k] = Number(v); }
+if (argv.includes('--band')) { if (o.clusterCount == null) o.clusterCount = 3; if (o.ghostHigh == null) o.ghostHigh = 3; }
 const log = (...a) => console.error(...a);
 const rmsDb = (x) => { let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i]; return 10 * Math.log10(s / Math.max(1, x.length) + 1e-12); };
 const QUIET_DB = -50;
@@ -77,7 +82,9 @@ if (mixFile) {
   melody = v.melody; inner = v.inner;
   if (flag('--bass', 'band') === 'line') bass = v.bass;
   else { const cutoff = PT.suggestBassCutoff(v.bass, o); log(`低音の遮断: ${cutoff}Hz`); bass = PT.bassBand(x, Object.assign({}, o, { bassCutoffHz: cutoff })); }
-  hits = PT.drumOnsets(x, o, act);
+  // ドラムだけ分けたファイルがあれば打点はそちらから(混ざった音のほうは「ドラム抜き」を渡す使い方)
+  if (stems.drums) { hits = PT.drumOnsets(readWav(stems.drums), o); log(`打点は ${stems.drums} から`); }
+  else hits = PT.drumOnsets(x, o, act);
 } else {
   const get = (name) => { if (!stems[name]) return null; const x = readWav(stems[name]); const db = rmsDb(x); log(`${name}: ${stems[name]} ${db.toFixed(1)}dB${db < QUIET_DB ? '(無音として使わない)' : ''}`); return db < QUIET_DB ? null : x; };
   const xb = get('bass'), xo = get('other'), xd = get('drums'), xv = get('vocals');
