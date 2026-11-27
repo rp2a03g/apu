@@ -122,6 +122,16 @@
   // opts(VGM のプール式チップの音色モードが使う。src/vgm2mml/converter.js VGM2MML.tonePlan):
   //   key   … data のどのチップか(既定 'psx')   prefix … ソースID の接頭辞(既定 'psx')
   //   free  … 使ってよい借用先(既定 TRACK_SLOT_ORDER)   noDrum … ドラムパートをノイズへ入れない
+  //   chord … 和音パートの載せ方(割当。鍵盤のパート行で選ぶ)。{ sourceId: { mode: 'arp'|'top', frames } }('*' は全パート)。
+  //           'arp' / 'top' のパートは和音の 2 声目以降に借用先を割り当てない
+  //           (変換器が先頭の声部へまとめる/捨てる。src/vgm2mml/converter.js)。空いた枠にはほかのパートが載る
+  /** パート(ids = その声部のソースID)の和音の載せ方。声部のどれかに指定があればそれ、無ければ '*'。指定なし(声部ごと)は null */
+  PSF2MML.chordOf = function (chord, ids) {
+    if (!chord) return null;
+    for (const id of ids) { const e = chord[id]; if (e && (e.mode === 'arp' || e.mode === 'top')) return e; }
+    const all = chord['*'];
+    return (all && (all.mode === 'arp' || all.mode === 'top')) ? all : null;
+  };
   PSF2MML.trackPlan = function (data, opts) {
     opts = opts || {};
     const key = opts.key || 'psx', prefix = opts.prefix || 'psx';
@@ -145,7 +155,7 @@
       if (!own.length) continue;
       if (lanes[ls[0]] && groups.get(lanes[ls[0]].group).length === 1) { mono.push(own[0]); continue; }
       chordTop.push(own[0]);
-      for (const li of own.slice(1)) chordRest.push(li);
+      if (!PSF2MML.chordOf(opts.chord, own.map(li => prefix + ':' + li))) for (const li of own.slice(1)) chordRest.push(li);
     }
     copies.sort((a, b) => pitched[b] - pitched[a]);
     // レーンの最低音(音程の取れた音の MIDI 番号)。載せ先の音域の制約に使う
@@ -239,7 +249,7 @@
     const opt = Object.assign({}, options, { sourceLabel: 'PSF' });
     // トラックモードで割当の指定が無い(ヘッドレス等)ときは、トラック単位の既定割当を使う
     // (VGM2MML の「音符の多いch上位を N163 の8枠へ」ではトラック/和音の単位が崩れる)
-    if (data.psx.lanes && !opt.channelMap) opt.channelMap = PSF2MML.trackPlan(data);
+    if (data.psx.lanes && !opt.channelMap) opt.channelMap = PSF2MML.trackPlan(data, { chord: opt.chord });
     const result = MML.VGM2MML.convertData(data, opt);
     result.family = 'psf';
     result.bios = data.cap.bios;

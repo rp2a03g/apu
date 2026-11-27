@@ -2221,6 +2221,20 @@ details.nes-cfg-note > summary { cursor: pointer; }
   cursor: pointer;
 }
 .kbd-fold:hover { color: var(--text); }
+/* 和音パートの印(keyboard.js _applyPartFold)。載せ方を選ぶと色が付く */
+.kbd-chord {
+  margin-left: 3px;
+  padding: 0 3px;
+  font-size: 9px;
+  font-weight: 400;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.kbd-chord:hover { color: var(--text); }
+.kbd-chord--on { color: var(--accent); border-color: var(--accent); }
+.kbd-assign-pop-chord { display: inline-flex; align-items: center; gap: 4px; }
 /* 手でまとめた楽器のパート(keyboard.js _openJoinMenu) */
 .kbd-name--joined { text-decoration: underline dotted; text-underline-offset: 2px; }
 .kbd-sample-menu-head { padding: 4px 10px 2px; font-size: 10px; color: var(--text-muted); white-space: nowrap; }

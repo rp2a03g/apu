@@ -285,14 +285,14 @@
    * 音色モードのチップのレーンだけ「単音のパート → 和音の一番上の声 → 残りの声 → 複製」の順(PSF2MML.trackPlan と同じ規則)で
    * 空いている借用先へ載せ直す。ほかの元ch(FM、PSG、ドラムパート)は defaultPlan のまま
    */
-  MML.VGM2MML.tonePlan = function (h, data) {
+  MML.VGM2MML.tonePlan = function (h, data, chord) {
     const plan = MML.VGM2MML.defaultPlan(h);
     const src = MML.VGM2MML.sourceChannels(h);
     for (const key of Object.keys(POOL_TONE_CHIPS)) {
       if (!data[key] || !data[key].lanes || !data[key].lanes.length) continue;
       const mine = new Set(src.filter(s => s.chip === key && s.kind === 'pcm').map(s => s.id));
       const used = new Set(Object.keys(plan).filter(id => !mine.has(id)).map(id => plan[id]));
-      const sub = MML.PSF2MML.trackPlan(data, { key, prefix: POOL_TONE_CHIPS[key], noDrum: true,
+      const sub = MML.PSF2MML.trackPlan(data, { key, prefix: POOL_TONE_CHIPS[key], noDrum: true, chord,
         free: MML.PSF2MML.TRACK_SLOT_ORDER.filter(t => !used.has(t)) });
       for (const id of mine) plan[id] = sub[id] || 'skip';
     }
@@ -611,6 +611,38 @@
     // 抽出するか。借用先が skip でも、音色ごとの設定があるときは旋律chを抽出しておく
     // (音色一覧の「載せ先」で仮想ソースへ分割できるようにするため。分割されなければ
     //  下の配置ループが skip として捨てるだけなので出力は変わらない)
+    // ── レーンを持つ音源(PSF のトラックモード、プール式PCMの音色モード。data[chip].lanes)の和音パート ──
+    // options.chord = { sourceId: { mode: 'arp'|'top', frames } }('*' は全パート)。割当の行項目(鍵盤のパート行で選ぶ)。
+    // 指定のあるパート(同じ lane.group の声部)を、借用先を持つ先頭の声部へ寄せる: 'arp'=アルペジオでまとめる / 'top'=残りを捨てる。
+    // 'arp' は「同じ借用先+まとめる」(src/convert/channelMerge.js)へ落とす。ここでは借用先をそろえて組を決めるだけで、
+    // 音符列を畳むのは抽出のあと(下の mergeSources)。
+    // ★複製(デチューン二重化/エコー。data[chip].doubles)のレーンは対象にしない。遅れて同じ旋律を弾くので、まとめると関係ない音程のアルペジオになる
+    const autoGroup = {};        // sourceId → まとめる組の鍵
+    const arpGroups = new Map(); // アルペジオでまとめる組 → 1 音のフレーム数
+    if (options.chord && MML.PSF2MML && MML.PSF2MML.chordOf) {
+      const melodic = (t) => !!t && t !== 'skip' && t !== 'dpcm' && t !== 'noise';
+      const laneChips = [...new Set(src.filter(s => s.kind === 'pcm' && s.ch >= 0 && data[s.chip] && Array.isArray(data[s.chip].lanes) && data[s.chip].lanes.length).map(s => s.chip))];
+      for (const chip of laneChips) {
+        const lanes = data[chip].lanes;
+        const byLane = new Map(src.filter(s => s.chip === chip && s.kind === 'pcm' && s.ch >= 0).map(s => [s.ch, s]));
+        const copyOf = MML.PSF2MML.copyLanes ? MML.PSF2MML.copyLanes(data, null, chip) : new Map();
+        const groups = new Map();
+        for (const l of lanes) { if (copyOf.has(l.index) || !byLane.has(l.index)) continue; if (!groups.has(l.group)) groups.set(l.group, []); groups.get(l.group).push(byLane.get(l.index)); }
+        for (const ss of groups.values()) {
+          if (ss.length < 2) continue;
+          const ent = MML.PSF2MML.chordOf(options.chord, ss.map(s => s.id));
+          if (!ent) continue;
+          const head = ss.find(s => melodic(plan[s.id]));
+          if (!head) continue;
+          for (const s of ss) {
+            if (s === head) continue;
+            if (ent.mode === 'arp') { plan[s.id] = plan[head.id]; autoGroup[s.id] = autoGroup[head.id] = 'chord:' + head.id; }
+            else plan[s.id] = 'skip';
+          }
+          if (ent.mode === 'arp') arpGroups.set('chord:' + head.id, Math.max(1, Math.min(8, Math.round(ent.frames) || 2)));
+        }
+      }
+    }
     const wantExtract = (s) => plan[s.id] !== 'skip' || (useTone && s.ch >= 0);
 
     // ── 抽出(ソースチップごと。同じチップ内でも借用先ファミリが違えば音量写像が違うので、
@@ -940,22 +972,35 @@
     const mergedOrig = {};    // まとめる前の抽出結果(音色ごとの分割で別ファミリの抽出し直しが要るとき用)
     const mergedInto = {};    // メンバー sourceId → 先頭 sourceId
     const mergeSources = () => {
-      if (!options.merge || !MML.Convert.ChannelMerge) return;
+      const userMerge = options.merge || {};
+      if ((!options.merge && !Object.keys(autoGroup).length) || !MML.Convert.ChannelMerge) return;
+      // 組の鍵: 借用先 + 和音の組(上の autoGroup)。「まとめる」印の行は、同じ借用先に和音の組があればそこへ入る
+      // (和音パートと同じチャンネルへ別のパートを同居させる)。無ければ借用先だけで組む
+      const autoByTarget = {};
+      for (const s of src) if (autoGroup[s.id] && plan[s.id]) autoByTarget[plan[s.id]] = autoGroup[s.id];
       const groups = new Map();
       for (const s of src) {
         const t = plan[s.id];
-        if (!options.merge[s.id] || !t || t === 'skip' || t === 'dpcm' || !extracted[s.id]) continue;
-        if (!groups.has(t)) groups.set(t, []);
-        groups.get(t).push(s);
+        if (!(userMerge[s.id] || autoGroup[s.id]) || !t || t === 'skip' || t === 'dpcm' || !extracted[s.id]) continue;
+        const ag = autoGroup[s.id] || (userMerge[s.id] && autoByTarget[t]) || '';
+        const gk = t + '\u0001' + ag;
+        if (!groups.has(gk)) groups.set(gk, { t, auto: ag || null, members: [] });
+        groups.get(gk).members.push(s);
       }
-      for (const [t, members] of groups) {
+      for (const { t, auto, members } of groups.values()) {
         if (members.length < 2) continue;
-        const r = MML.Convert.ChannelMerge.merge(members.map(s => ({ id: s.id, events: extracted[s.id].events })));
+        const arp = !!(auto && arpGroups.has(auto));
+        const r = MML.Convert.ChannelMerge.merge(members.map(s => ({ id: s.id, events: extracted[s.id].events })),
+          arp ? { arp: true, arpFrames: arpGroups.get(auto) } : undefined);
         const first = members[0];
         for (const s of members) if (!mergedOrig[s.id]) mergedOrig[s.id] = extracted[s.id];
         extracted[first.id] = Object.assign({}, extracted[first.id], { events: r.events });
         mergedMembers[first.id] = members.slice();
-        first.label = members.map(s => s.label).join('+');
+        // 和音の声部は「S2 和音5声」のように縮める(声部の名前を全部つなぐと長すぎる)
+        first.label = arp
+          ? first.label.replace(/-\d+$/, '') + ' 和音' + members.filter(s => autoGroup[s.id] === auto).length + '声'
+            + members.filter(s => autoGroup[s.id] !== auto).map(s => '+' + s.label).join('')
+          : members.map(s => s.label).join('+');
         for (const s of members.slice(1)) { plan[s.id] = 'skip'; delete extracted[s.id]; mergedInto[s.id] = first.id; }
         notes.push(MML.Convert.ChannelMerge.describe(first.label, t, r.stats));
       }
@@ -1592,7 +1637,10 @@
     // 'logical'=割当逆算(合成ch)で変換、'tone'=音色モード。既定はMultiPCMのみ合成(完全プール式で
     // 既定8枠カバー率45%→100%の劇的改善)、他は実機スロット(ペア交互でも音符
     // ストリームはほぼ安定で、マルチサンプル曲では合成が僅かに劣るケースもあるため)。
-    const POOL_CONVERT_DEFAULTS = { multipcm: 'logical', c352: 'phys', qsound: 'phys', cps3: 'phys', zsg2: 'logical', es5505: 'logical', c140: 'phys', segapcm: 'phys' };
+    // ★2026-11-26: 既定を音色モードへ(MultiPCM/C352/QSound/CPS3/C140/SegaPCM)。PSF のドライバ内部トラックを正解にした採点で
+    //   合成ch(音色)を 8 曲とも上回った(tools/headless/pool-regroup-score.js)。ZSG-2 と ES5505 は同時発音が多く、
+    //   「その瞬間に大きい音を先頭へ詰める」合成ch(POOL_CHIP_OPTIONS の pack)で調整済みなので据え置き
+    const POOL_CONVERT_DEFAULTS = { multipcm: 'tone', c352: 'tone', qsound: 'tone', cps3: 'tone', zsg2: 'logical', es5505: 'logical', c140: 'tone', segapcm: 'tone' };
     const pm = options.poolMode || {};
     const toneLanes = {};
     for (const key of Object.keys(POOL_CONVERT_DEFAULTS)) {
@@ -1613,7 +1661,7 @@
       data = Object.assign({}, data, { header: MML.VGM2MML.headerWithToneLanes(data.header, toneLanes) });
       // 割当の指定が無い(ヘッドレス等)ときは、パート単位の既定割当を使う
       // (convertData の「音符の多いch上位を N163 の8枠へ」では和音の声部の単位が崩れる。PSF のトラックモードと同じ)
-      if (!options.channelMap) options = Object.assign({}, options, { channelMap: MML.VGM2MML.tonePlan(data.header, data) });
+      if (!options.channelMap) options = Object.assign({}, options, { channelMap: MML.VGM2MML.tonePlan(data.header, data, options.chord) });
     }
     return MML.VGM2MML.convertData(data, options);
   };

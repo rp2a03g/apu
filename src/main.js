@@ -8922,6 +8922,18 @@
     }
     Plan.newFile("psf", map, loadedPsfName);
   }
+  // 和音パートの載せ方(割当の行項目 chord / arpFrames。鍵盤のパート行で選ぶ)を、変換器のソースID体系で返す。
+  // { sourceId: { mode: 'arp'|'top', frames } }。1 つも無ければ null(=全パート声部ごと)
+  function chordMapOf(src) {
+    const Plan = MML.Convert.ChannelPlan;
+    const o = {};
+    for (const s of src || []) {
+      const chId = Plan.chIdForVgmSource(s.id);
+      const ent = chId && Plan.get(chId);
+      if (ent && (ent.chord === 'arp' || ent.chord === 'top')) o[s.id] = { mode: ent.chord, frames: ent.arpFrames || 2 };
+    }
+    return Object.keys(o).length ? o : null;
+  }
   // 変換用の割当・音色(ソースIDキー)。VGM の getVgmChannelMap/getVgmTone/getVgmVrc7Inst と同じ規則
   function psfConvertMaps() {
     const Plan = MML.Convert.ChannelPlan;
@@ -8957,7 +8969,8 @@
       if (drum) { channelMap[drum.id] = 'noise'; changed = true; }
     }
     // トラックモードは常に渡す(渡さないと変換器の「音符の多いch上位を N163 の8枠へ」になりトラック単位が崩れる)
-    return { channelMap: (changed || trackMode) ? channelMap : null, tone, vrc7Inst, merge: Object.keys(merge).length ? merge : null, copies: Object.keys(copies).length ? copies : null };
+    return { channelMap: (changed || trackMode) ? channelMap : null, tone, vrc7Inst, merge: Object.keys(merge).length ? merge : null, copies: Object.keys(copies).length ? copies : null,
+      chord: trackMode ? chordMapOf(src) : null };
   }
 
   // 保持中のキャプチャから、表示モードのレーン列(RollBuild.psxFrames)を取る。無ければ null
@@ -8998,7 +9011,8 @@
       const copyOf = MML.PSF2MML.copyLanes(d);
       for (const l of st.vc.lanes) l.copyOf = copyOf.has(l.index) ? labels[copyOf.get(l.index)].replace(/-\d+$/, '') : undefined;
       MML.Emu.PsfTrackVoicer.copyVersion++;
-      const plan = MML.PSF2MML.trackPlan(d);
+      // 和音パートの載せ方(割当。鍵盤のパート行で選ぶ)で、和音の 2 声目以降に借用先を配るかが変わる
+      const plan = MML.PSF2MML.trackPlan(d, { chord: chordMapOf(MML.PSF2MML.sourceChannels(null, lanes)) });
       psfTrackPlanCache = { plan, lanes };
       // ロールの区画(トラック単位)と複製の点線表示へ、決まった印を反映する
       const meta = {};
@@ -9346,7 +9360,7 @@
       result = await MML.PSF2MML.fromPsf(loadedPsfInfo, duration, {
         bpm: manualBpm, cmd: MML.UI.ConvertSettings.get(), onProgress: makeCaptureProgress(psfFileStatusEl),
         poolMode: vgmPoolModes.psx,
-        channelMap: maps.channelMap, tone: maps.tone, vrc7Inst: maps.vrc7Inst, merge: maps.merge || null, copies: maps.copies || null,
+        channelMap: maps.channelMap, tone: maps.tone, vrc7Inst: maps.vrc7Inst, merge: maps.merge || null, copies: maps.copies || null, chord: maps.chord || null,
         drumHits: planOpt.drumHits, toneSettings: planOpt.toneSettings,
       });
     } catch (e) {
@@ -9680,7 +9694,9 @@
   // 他はペア交互でも音符ストリームはほぼ安定と実測されたため実機スロット既定
   // (Outfoxies等のマルチサンプル曲では合成が僅かに劣るケースもある。トグルで曲別に選ぶ)
   // psx は 'track'(ドライバ内部トラック×声部、Emu.PsfTrackVoicer)/'logical'/'phys' の3段
-  const POOL_CHIP_DEFAULTS = { multipcm: 'logical', c352: 'phys', qsound: 'phys', cps3: 'phys', zsg2: 'logical', es5505: 'logical', c140: 'phys', segapcm: 'phys', psx: 'track' };
+  // ★2026-11-26: MultiPCM/C352/QSound/CPS3/C140/SegaPCM の既定を音色モード('tone')へ(変換側 POOL_CONVERT_DEFAULTS と同じ。理由もそちら)。
+  //   ZSG-2 と ES5505 は合成ch のまま
+  const POOL_CHIP_DEFAULTS = { multipcm: 'tone', c352: 'tone', qsound: 'tone', cps3: 'tone', zsg2: 'logical', es5505: 'logical', c140: 'tone', segapcm: 'tone', psx: 'track' };
   const vgmPoolModes = (() => {
     let modes;
     try { modes = Object.assign({}, POOL_CHIP_DEFAULTS, JSON.parse(localStorage.getItem(POOL_MODE_KEY) || '{}')); }
@@ -9691,6 +9707,15 @@
         modes.psx = 'track';
         localStorage.setItem(POOL_MODE_KEY, JSON.stringify(modes));
         localStorage.setItem('psxTrackModeIntroduced', '1');
+      }
+    } catch (e) { /* ignore */ }
+    // 音色モードを既定にした(2026-11-26)前に保存された選択は、一度だけ新しい既定へ移す(保存値は全チップぶん入っているので、
+    // そのままだと既定を変えても誰にも効かない)。そのあと利用者が選び直したものは残る
+    try {
+      if (!localStorage.getItem('poolToneDefaultIntroduced')) {
+        for (const k of ['multipcm', 'c352', 'qsound', 'cps3', 'c140', 'segapcm']) modes[k] = 'tone';
+        localStorage.setItem(POOL_MODE_KEY, JSON.stringify(modes));
+        localStorage.setItem('poolToneDefaultIntroduced', '1');
       }
     } catch (e) { /* ignore */ }
     return modes;
@@ -10181,6 +10206,27 @@
     if (vgmActivePlayer && vgmActivePlayer.refreshLaneMix) vgmActivePlayer.refreshLaneMix();
   };
 
+  // 和音パートの載せ方(割当の行項目 chord)が変わったら、レーンの既定割当を作り直す(和音の声部ぶんの借用先が空く/埋まる)。
+  // 「割り当てリセット」や保存済みの割当の読み戻しでも変わるので、行項目の chord を並べた文字列で見比べる
+  // (既定の差し替え setDefaults も通知を出すが、行項目は変わらないのでここで止まる)
+  {
+    const Plan = MML.Convert.ChannelPlan;
+    const sigOf = () => { const a = Plan.all(); return Object.keys(a).filter(k => a[k].chord).map(k => k + '=' + a[k].chord).sort().join(','); };
+    let last = sigOf(), pending = false;
+    Plan.onChange(() => {
+      const sig = sigOf();
+      if (sig === last) return;
+      last = sig;
+      if (pending) return;
+      pending = true;
+      setTimeout(() => {
+        pending = false;
+        try { if (Plan.format() === 'psf') psfRefreshTrackPlan(); else if (Plan.format() === 'vgm') vgmRefreshTonePlan(); }
+        catch (e) { console.warn('和音パートの載せ方を変えた後の既定割当に失敗:', e); }
+      }, 0);
+    });
+  }
+
   // ── プール式PCMチップの音色モード(表示モード 'tone'。Emu.PoolToneVoicer) ──
   // レーン(音色×声部)は曲を取り込むまで決まらないので、PSF のトラックモード(psfRefreshTrackPlan)と同じく
   // 取り込みが終わった時点で「レーン入りのヘッダ」と「パート単位の既定割当」(VGM2MML.tonePlan)を作って持つ。
@@ -10222,7 +10268,7 @@
       if (!Object.keys(lanesBy).length) return;
       MML.Emu.PsfTrackVoicer.copyVersion++;
       const header = MML.VGM2MML.headerWithToneLanes(h, lanesBy);
-      const plan = MML.VGM2MML.tonePlan(header, d);
+      const plan = MML.VGM2MML.tonePlan(header, d, chordMapOf(MML.VGM2MML.sourceChannels(header)));
       vgmTonePlanCache = { header, plan };
       keyboardDisplay.setRollTrackLaneMeta(meta);
       Plan.setDefaults(vgmDefaultChMap(header, plan));
@@ -10274,6 +10320,11 @@
     }
     for (const c of vgmCopyRows()) if (c.ent.merge) merge[c.srcId] = true;
     return Object.keys(merge).length ? merge : null;
+  }
+  // 和音パートの載せ方(音色モードのパート行)。chordMapOf と同じ形
+  function getVgmChord() {
+    if (!loadedVgmHeader || !vgmTonePlanCache) return null;
+    return chordMapOf(MML.VGM2MML.sourceChannels(vgmPlanHeader()));
   }
   // 複製行(鍵盤の行ID 'OM1#1' 等)を VGM 変換器のソースID('opm:0#1')に写したもの [{ chId, srcId, ofSrcId, ent }]
   function vgmCopyRows() {
@@ -10348,7 +10399,7 @@
       //   planConvertOptions() の tone しか取っていなかったため、YM2612のDACなどを
       //   打楽器化してもMMLのEパートに出なかった(2026-09-04修正)
       const planOpt = planConvertOptions();
-      result = await MML.VGM2MML.fromVgm(loadedVgmBytes, duration, { bpm: vgmManualBpm, channelMap: getVgmChannelMap(), merge: getVgmMerge(), copies: getVgmCopies(), vrc7Inst: getVgmVrc7Inst(), tone: getVgmTone(), drumHits: planOpt.drumHits, toneSettings: planOpt.toneSettings, cmd: MML.UI.ConvertSettings.get(), poolMode: Object.assign({}, vgmPoolModes), onProgress: makeCaptureProgress(vgmFileStatusEl) });
+      result = await MML.VGM2MML.fromVgm(loadedVgmBytes, duration, { bpm: vgmManualBpm, channelMap: getVgmChannelMap(), merge: getVgmMerge(), copies: getVgmCopies(), chord: getVgmChord(), vrc7Inst: getVgmVrc7Inst(), tone: getVgmTone(), drumHits: planOpt.drumHits, toneSettings: planOpt.toneSettings, cmd: MML.UI.ConvertSettings.get(), poolMode: Object.assign({}, vgmPoolModes), onProgress: makeCaptureProgress(vgmFileStatusEl) });
     } catch (e) {
       vgmIsRendering = false;
       updateVgmPlayButton();

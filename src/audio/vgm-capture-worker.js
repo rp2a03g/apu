@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-11-26 23:08:41
+ * Built by tools/build-capture-workers.ps1 at 2026-11-27 09:59:13
  *
  * regsOnly capture worker bundle (vgmCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.vgmCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.vgmCaptureBuiltAt = '2026-11-26 23:08:41';
+  MML.WorkerBundles.vgmCaptureBuiltAt = '2026-11-27 09:59:13';
   MML.WorkerBundles.vgmCapture = function () {
 /*
  * VGM ヘッダ解析
@@ -24799,6 +24799,8 @@
           // 複製行の追加(patch.copyOf)・削除(clearChannel は info 無し)・newFile/clear は行を組み直す
           if (!info || (info.patch && info.patch.copyOf !== undefined)) this._rebuildCopyRows();
           this._refreshAssignUi();
+          // 和音パートの載せ方(行項目 chord / arpFrames)が変わった: 行名の印を描き直す
+          if ((!info || (info.patch && ('chord' in info.patch || 'arpFrames' in info.patch))) && this._rowEls && this._rowsInnerEl) this._applyPartFold();
         });
       }
       this._renderAssignToggle();
@@ -27499,6 +27501,59 @@
       const plan = channelPlan();
       return ((plan && plan.get(el.id)) || {}).target || el.defaultTarget || 'skip';
     }
+    // ── 和音パートの載せ方(音色モード/PSF のトラックモードのパート行。2026-11-27) ──
+    // 和音を弾くパートは声部ごとに別の行(レーン)になる。それを何チャンネルに載せるかは、割当の行項目で決める:
+    //   chord: 'arp'(1 チャンネルへ高速アルペジオ)/ 'top'(先頭の声部だけ)/ 無し(声部ごとに別のチャンネル)
+    //   arpFrames: 'arp' で 1 音を鳴らすフレーム数(無しは 2)
+    // パートの声部の全行に同じ値を書く(変換器はどの声部から読んでも同じ。src/vgm2mml/converter.js options.chord)。
+    // 'arp'/'top' のパートは 2 声目以降に借用先が要らないので、main.js が既定割当を作り直してほかのパートを載せる
+    // パート(同じ音源・同じ laneGroup)の声部の行。複製レーン(≈)は和音に入れない
+    _partVoiceRows(el) {
+      if (!el || !el.laneGroup || el.isCopy) return [];
+      return this._rowEls.filter(e => e.chip === el.chip && e.laneGroup === el.laneGroup && !e.laneCopy && e.partEl);
+    }
+    // このパートの設定 { mode, frames }。声部ごと(指定なし)や、声部が 1 行だけのパートは null
+    _partChord(el) {
+      const plan = channelPlan();
+      const rows = this._partVoiceRows(el);
+      if (!plan || rows.length < 2) return null;
+      for (const e of rows) {
+        const ent = plan.get(e.id);
+        if (ent && (ent.chord === 'arp' || ent.chord === 'top')) return { mode: ent.chord, frames: ent.arpFrames || 2 };
+      }
+      return null;
+    }
+    _setPartChord(el, mode, frames) {
+      const plan = channelPlan();
+      if (!plan) return;
+      const on = mode === 'arp' || mode === 'top';
+      const f = Math.max(1, Math.min(8, Math.round(frames) || 2));
+      for (const e of this._partVoiceRows(el)) plan.set(e.id, { chord: on ? mode : null, arpFrames: (mode === 'arp' && f !== 2) ? f : null });
+    }
+    // この行の音符が、ほかの行(ids)の音符と重なっている時間の割合(0〜100)。ロールの音符区間で数える
+    // (余韻も区間に入るので目安)。「まとめる」相手を選ぶときの手がかり。分からなければ null
+    _overlapPct(chId, ids) {
+      const tl = this._rollTimeline;
+      if (!tl) return null;
+      const iv = (id) => {
+        const t = tl.find(x => x.id === id);
+        return t ? (t.notes || []).filter(n => n.midi !== null && n.midi !== undefined && !n.drumKey).map(n => [n.startSec, n.endSec]) : [];
+      };
+      const a = iv(chId).sort((x, y) => x[0] - y[0]);
+      let b = [];
+      for (const id of ids) b = b.concat(iv(id));
+      if (!a.length || !b.length) return null;
+      b.sort((x, y) => x[0] - y[0]);
+      const u = [];
+      for (const x of b) { const last = u[u.length - 1]; if (last && x[0] <= last[1]) { if (x[1] > last[1]) last[1] = x[1]; } else u.push([x[0], x[1]]); }
+      let total = 0, ov = 0, j = 0;
+      for (const [s, e] of a) {
+        total += e - s;
+        while (j < u.length && u[j][1] <= s) j++;
+        for (let k = j; k < u.length && u[k][0] < e; k++) ov += Math.max(0, Math.min(e, u[k][1]) - Math.max(s, u[k][0]));
+      }
+      return total > 0 ? Math.round(ov / total * 100) : null;
+    }
     _mergePeers(chId, target) {
       if (!target || target === 'skip' || MULTI_SOURCE_TARGETS.has(target)) return [];
       return this._assignRows().filter(e => e.id !== chId && this._effectiveTargetOf(e) === target);
@@ -27553,6 +27608,10 @@
       const srcKind = plan.channelKind(el.id);
       const ent = plan.get(el.id) || {};
       const target = ent.target || el.defaultTarget || 'skip';
+      // 和音パートの 2 声目以降(アルペジオで先頭の声部へ/先頭だけで変換しない)は、パートの設定が決めるので選べない
+      const byChord = !!(el.chordInto || el.chordDrop);
+      el.targetSel.disabled = !plan.editable() || byChord;
+      if (plan.editable()) el.targetSel.title = byChord ? T('このパートの和音の載せ方で決まります(part 列をクリックして変更)') : '';
       const opts = plan.targetsForChannel(el.id, el.defaultTarget, this._availTargets());
       // 既定の借用先が候補に無い(種別判定と既定がずれている)場合も選べるように足す
       const list = opts.indexOf(target) >= 0 ? opts : opts.concat([target]);
@@ -27592,7 +27651,7 @@
       el.targetSel.value = mergedNow ? target + '+merge' : target;
       // 案B: 借用先が他の行と重なった行だけに「まとめる」ボタン。まとめ中は「まとめ中」(押すと解除)
       if (el.mergeBtn) {
-        const show = !!(el.dup || el.merged);
+        const show = !!(el.dup || el.merged) && !el.chordInto && !(el.chordHead && !ent.merge);
         el.mergeBtn.style.display = show ? '' : 'none';
         if (show) {
           const chs = this._mergePeers(el.id, target).map(e => this._rowName(e)).join(', ');
@@ -27663,6 +27722,9 @@
     // 行の表示名(ch名の列。V0 / OM1 等)
     _rowName(el) {
       const nameEl = el.row && el.row.querySelector('.kbd-name');
+      // 行名に開閉の印(▸5)や和音の印が付いている行は、先頭の文字だけ(_applyPartFold)
+      const first = nameEl && nameEl.firstChild;
+      if (first && first.nodeType === 3 && nameEl.childNodes.length > 1 && first.textContent) return first.textContent;
       return (nameEl && nameEl.textContent) || el.id;
     }
     // 同じ借用先で「まとめる」印の付いた他の行の名前(まとめ表示のツールチップ用)
@@ -27678,11 +27740,37 @@
       // ★対象は「今表示中の一覧」だけ。両方(_rowEls+_spcRowEls)を混ぜると、SPC表示中に
       //   隠れているNSF側の行(A/B/C/D…)まで数えてしまい、全行が重複警告になる
       const rows = this._assignRows();
+      // 既定の借用先を取り直す(setDefaults で後から差し替わる形式。畳んで隠れている行は update() が飛ばすので、
+      // ここで取らないと古い既定のまま重複判定や part 列に出る)
+      for (const el of rows) if (!el.isCopy) el.defaultTarget = plan.defaultTarget(el.id, el.defaultTarget);
+      // 和音パート(パートの設定 chord): アルペジオは 2 声目以降が先頭の声部の借用先へ入る。先頭だけは 2 声目以降を変換しない。
+      // 先頭の声部 = 借用先(旋律)を持つ最初の声部(変換器と同じ決め方)
+      const chordInto = new Map(), chordHeads = new Map(), chordDrop = new Set();
+      {
+        const seen = new Set();
+        for (const el of rows) {
+          if (!el.laneGroup || el.isCopy || el.laneCopy || seen.has(el)) continue;
+          const vs = this._partVoiceRows(el);
+          for (const e of vs) seen.add(e);
+          const ch = vs.length > 1 ? this._partChord(el) : null;
+          if (!ch) continue;
+          const head = vs.find(e => { const t = this._effectiveTargetOf(e); return t !== 'skip' && t !== 'dpcm' && t !== 'noise'; });
+          if (!head) continue;
+          chordHeads.set(head, { mode: ch.mode, frames: ch.frames, n: vs.length });
+          for (const e of vs) if (e !== head) { if (ch.mode === 'arp') chordInto.set(e, head); else chordDrop.add(e); }
+        }
+      }
       const count = {}, mergeCount = {};
       for (const el of rows) {
         const ent = plan.get(el.id) || {};
         el.target = ent.target || el.defaultTarget || 'skip';
         el.merge = !!ent.merge;
+        el.chordInto = chordInto.get(el) || null;
+        el.chordDrop = chordDrop.has(el);
+        el.chordHead = chordHeads.get(el) || null;
+        if (el.chordInto) { el.target = this._effectiveTargetOf(el.chordInto); el.merge = true; }
+        else if (el.chordDrop) el.target = 'skip';
+        else if (el.chordHead && el.chordHead.mode === 'arp') el.merge = true;
         if (el.target !== 'skip') {
           count[el.target] = (count[el.target] || 0) + 1;
           if (el.merge) mergeCount[el.target] = (mergeCount[el.target] || 0) + 1;
@@ -27714,6 +27802,13 @@
           el.partEl.title = merged ? T('{chs} と1パートにまとめて {target} へ変換する', { chs: this._mergePeerNames(rows, el), target: plan.targetLabel(el.target) })
             : dup ? T('この借用先は他のチャンネルと重複しています')
             : plan.editable() ? T('クリックで借用先(NSF側のパート)を選ぶ') : (plan.lockReason() || '');
+          const ch = el.chordHead || (el.chordInto && chordHeads.get(el.chordInto)) || null;
+          if (el.chordDrop) el.partEl.title = T('{part} は先頭の声部だけを変換します(パートの和音の載せ方)', { part: el.laneGroup });
+          else if (ch && !dup) {
+            el.partEl.title = ch.mode === 'arp'
+              ? T('{part} の和音({n} 声)をアルペジオにして {target} へ変換します(パートの和音の載せ方)', { part: el.laneGroup, n: ch.n, target: plan.targetLabel(el.target) })
+              : T('{part} は先頭の声部だけを変換します(パートの和音の載せ方)', { part: el.laneGroup });
+          }
         }
         this._syncAssignSelects(el);
       }
@@ -27758,7 +27853,11 @@
         if (mo) {
           const o2 = document.createElement('option');
           o2.value = mo.value;
-          o2.textContent = plan.targetLabel(t) + ' (' + T('{chs} とまとめる', { chs: mo.chs }) + ')';
+          // 相手と同時に鳴っている割合(相手が和音パートの先頭なら声部も含める)。同居させるパート選びの手がかり
+          const peerIds = [];
+          for (const e of this._mergePeers(chId, t)) for (const v of (e.chordHead ? this._partVoiceRows(e) : [e])) peerIds.push(v.id);
+          const pct = this._overlapPct(chId, peerIds);
+          o2.textContent = plan.targetLabel(t) + ' (' + T('{chs} とまとめる', { chs: mo.chs }) + (pct === null ? '' : '・' + T('重なり {p}%', { p: pct })) + ')';
           targetSel.appendChild(o2);
         }
       }
@@ -27786,6 +27885,38 @@
         mergeWrap.appendChild(document.createTextNode(T('同じ借用先の {chs} と1パートにまとめる', { chs: peers.map(e => this._rowName(e)).join(', ') })));
         mergeWrap.title = T('複数のチャンネルで交互に鳴らしている1つのパートを、1本の音符列にして変換する(次の音が始まった時点で前の音を切る)');
         pop.appendChild(rowOf(T('まとめる'), mergeWrap));
+      }
+
+      // 和音パートの載せ方(声部が 2 行以上あるパート。どの声部の行から開いてもパート全体の設定)
+      const voiceRows = this._partVoiceRows(el);
+      if (voiceRows.length > 1) {
+        const ch = this._partChord(el) || { mode: 'voices', frames: 2 };
+        const wrap = document.createElement('span');
+        wrap.className = 'kbd-assign-pop-chord';
+        const sel = document.createElement('select');
+        for (const pair of [['voices', T('声部ごとに別のチャンネル')], ['arp', T('1 チャンネルへアルペジオ')], ['top', T('先頭の声部だけ')]]) {
+          const o = document.createElement('option');
+          o.value = pair[0]; o.textContent = pair[1];
+          sel.appendChild(o);
+        }
+        sel.value = ch.mode;
+        sel.addEventListener('change', () => { this._setPartChord(el, sel.value, ch.frames); this._openAssignPopover(anchorEl, chId); });
+        wrap.appendChild(sel);
+        if (ch.mode === 'arp') {
+          const num = document.createElement('input');
+          num.type = 'number'; num.min = '1'; num.max = '8'; num.step = '1';
+          num.className = 'kbd-assign-pop-num';
+          num.value = String(ch.frames);
+          num.addEventListener('change', () => {
+            const v = Math.max(1, Math.min(8, Math.round(parseFloat(num.value) || 2)));
+            num.value = String(v);
+            this._setPartChord(el, 'arp', v);
+          });
+          wrap.appendChild(num);
+          wrap.appendChild(document.createTextNode(T('フレーム/音')));
+        }
+        wrap.title = T('和音を弾くパートを何チャンネルに載せるか。「声部ごとに別のチャンネル」は声部の数だけ借用先を使います。「1 チャンネルへアルペジオ」は、同時に鳴っている音を低い音から高い音へ数フレームずつ切り替える高速アルペジオ(@EN)にして 1 チャンネルへ載せます(数字は 1 音を鳴らすフレーム数。小さいほど和音らしく聞こえます)。「先頭の声部だけ」は残りの声部を変換しません。後の 2 つは声部ぶんの借用先が空くので、借用先を自分で選んでいないパートがそこへ載ります。');
+        pop.appendChild(rowOf(T('和音({n} 声)', { n: voiceRows.length }), wrap));
       }
 
       const toneKind = plan.toneKindFor(target, undefined, srcKind);
@@ -28187,6 +28318,22 @@
               this._applyPartFold();
             });
             nameEl.appendChild(fold);
+            // 和音パートの印(声部が 2 行以上)。載せ方を表示し、押すと割当のポップオーバー(和音の載せ方)を開く
+            const voiceRows = this._partVoiceRows(el);
+            if (voiceRows.length > 1 && assignEditable() && el.partEl) {
+              const ch = this._partChord(el);
+              const badge = document.createElement('span');
+              badge.className = 'kbd-chord' + (ch ? ' kbd-chord--on' : '');
+              badge.textContent = !ch ? T('和音') : ch.mode === 'arp' ? T('アルペ') : T('先頭');
+              badge.title = (!ch ? T('和音パート({n} 声): 声部ごとに別のチャンネルへ載せる', { n: voiceRows.length })
+                : ch.mode === 'arp' ? T('和音パート({n} 声): 1 チャンネルへアルペジオ({f} フレーム/音)', { n: voiceRows.length, f: ch.frames })
+                : T('和音パート({n} 声): 先頭の声部だけ', { n: voiceRows.length })) + '\n' + T('クリックで載せ方を選ぶ');
+              badge.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this._openAssignPopover(el.partEl, voiceRows[0].id);
+              });
+              nameEl.appendChild(badge);
+            }
           } else if (nameEl.textContent !== el.nameBase) nameEl.textContent = el.nameBase;
           const s = stat.get(el.id);
           const hint = !s || !s.n ? '' : s.pitched

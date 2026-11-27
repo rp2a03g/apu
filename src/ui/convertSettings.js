@@ -284,7 +284,8 @@
     makeDraggable(modal, header);
 
     const body = el('div', 'es-modal-body cs-body');
-    const commit = () => { save(); syncAll(); refreshButtons(); };
+    // 購読者(main.js: 和音パートの載せ方が変わったら既定割当を作り直す)へも知らせる。set() と同じ
+    const commit = () => { save(); syncAll(); refreshButtons(); for (const fn of listeners) { try { fn(get()); } catch (e) { console.error(e); } } };
     const setKey = (k, v) => { current = MML.Convert.normalizeCmd(Object.assign({}, current, { [k]: v })); commit(); };
 
     // ── 1. プリセット(+カスタム表示) | 変換テンポ … 横並び(CSS .cs-top)。その下に変換ログ ──

@@ -126,6 +126,7 @@ function planOpts(opt) {
   if (opt.merge) o.merge = opt.merge;
   const copies = copiesOf(opt);
   if (copies) o.copies = copies;
+  if (opt.chord) o.chord = opt.chord; // --chord all=arp/2 または psx:3=arp/3,c352:5=top(和音パートの載せ方。割当の行項目と同じ。VGM/PSF)
   if (opt.pool) o.poolMode = opt.pool; // --pool c352=tone,multipcm=logical(プール式PCMチップの表示モード。VGM)
   return o;
 }
@@ -150,6 +151,16 @@ function spcChannelMap(plan, merge, copy) {
     if (m) map.push({ type: plan[id], merge: !!(merge && merge[id]), copyOf: +m[1], copyId: id, transpose: copies[id].transpose, detune: copies[id].detune, delay: copies[id].delay });
   }
   return map;
+}
+/** "all=arp/2" / "psx:3=arp/3,c352:5=top" → { '*': { mode: 'arp', frames: 2 } }(all は全パート) */
+function parseChordFlag(s) {
+  if (!s) return null;
+  const o = {};
+  for (const item of s.split(',')) {
+    const m = /^(.+)=(arp|top)(?:\/(\d+))?$/.exec(item.trim());
+    if (m) o[m[1] === 'all' ? '*' : m[1]] = { mode: m[2], frames: m[3] ? +m[3] : 2 };
+  }
+  return Object.keys(o).length ? o : null;
 }
 /** "V0#1/t=12/c=-5/d=30" → { 'V0#1': { transpose: 12, detune: -5, delay: 30 } }(区切りは / 。VGM のソースID 'opm:0' が : を含むため) */
 function parseCopyFlag(s) {
@@ -229,7 +240,7 @@ async function convertBytes(rawBytes, format, opt = {}) {
   } else if (format === 'psf') {
     // _lib は opt.resolveLib(expandInput が付ける)で解決。yield 無しで一気に回す
     const info = await MML.PSF.load(bytes, opt.resolveLib || null);
-    r = await MML.PSF2MML.fromPsf(info, seconds, { bpm, cmd, yieldFn: async () => {} });
+    r = await MML.PSF2MML.fromPsf(info, seconds, Object.assign({ bpm, cmd, yieldFn: async () => {} }, planOpts(opt)));
   } else {
     throw new Error(`未対応フォーマット: ${format}`);
   }
@@ -288,7 +299,7 @@ if (require.main === module) {
     return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : def;
   };
   if (!file) {
-    console.error('usage: node tools/headless/convert.js <file> [--song N] [--entry N] [--sec S] [-o out.mml] [--list] [--preset plain|faithful] [--cmd D=0,EP=0,NOTE_END=zero,...] [--plan V0=pulse1,V1=pulse1] [--merge V0+V1] [--copy V0#1/t=12/c=-5/d=30] [--pool c352=tone]');
+    console.error('usage: node tools/headless/convert.js <file> [--song N] [--entry N] [--sec S] [-o out.mml] [--list] [--preset plain|faithful] [--cmd D=0,EP=0,NOTE_END=zero,...] [--plan V0=pulse1,V1=pulse1] [--merge V0+V1] [--copy V0#1/t=12/c=-5/d=30] [--pool c352=tone] [--chord all=arp/2]');
     process.exit(2);
   }
 
@@ -307,6 +318,7 @@ if (require.main === module) {
       plan: parsePlanFlag(flag('--plan', null)),
       merge: parseMergeFlag(flag('--merge', null)),
       copy: parseCopyFlag(flag('--copy', null)),
+      chord: parseChordFlag(flag('--chord', null)),
       pool: flag('--pool', null) ? Object.fromEntries(flag('--pool', '').split(',').map(x => x.split('='))) : null,
     });
     const out = flag('-o', null);
