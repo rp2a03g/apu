@@ -583,7 +583,10 @@
     // PSF(PS1): ボイス番号は実機どおり0始まりで表示(PX1=Voice0)。ドライバがボイスを動的に割り当てるので pool
     // poolModes: 表示モード切替の段(既定は2段 logical/phys)。PSF はドライバ内部トラック単位の「トラック」を先頭に足す。
     // VGM のプール式チップはドライバが見えないので、代わりに「音色」(音色×声部のレーン。Emu.PoolToneVoicer)を先頭に足す
-    { header: 'SPU (CXD2922 , PlayStation)', prefix: 'PX', name: (id) => 'V' + (+id.slice(2) - 1), pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
+    // ★PX の行には GSF(GBA)の声も載る(main.js が UI.setPsxRowKind('gsf') で切り替える。src/emulator/gbaMp2k.js)。
+    //   その時は見出しと、声そのまま表示の行名(PCM の声 12 本 + PSG 4 声)が変わる
+    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
+      name: (id) => { const n = +id.slice(2) - 1; return (psxRowKind === 'gsf' && GBA_ROW_NAMES[n]) || 'V' + n; }, pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
     { header: 'QSound (DL-1425 , Capcom CPS2)', prefix: 'QS', name: (id) => 'PCM' + id.slice(2), pool: 'qsound', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'CPS3 (Capcom CP System III)', prefix: 'C3', name: (id) => 'PCM' + id.slice(2), pool: 'cps3', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'ZSG-2 (ZOOM , Taito FX-1B / G-NET)', prefix: 'ZS', name: (id) => 'PCM' + id.slice(2), pool: 'zsg2', poolModes: ['tone', 'logical', 'phys'] },
@@ -601,6 +604,8 @@
     { header: 'RF5C164 (Mega-CD PCM)', prefix: 'RC', name: (id) => 'PCM' + id.slice(2) },
     { header: 'RF5C68 (PCM)', prefix: 'RB', name: (id) => 'PCM' + id.slice(2) },
   ];
+  let psxRowKind = 'psf';
+  const GBA_ROW_NAMES = ['V0', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'V10', 'V11', 'SQ1', 'SQ2', 'WAVE', 'NOISE'];
   function getChannelDisplay(id) {
     for (const g of CHANNEL_DISPLAY_GROUPS) {
       if (g.ids && g.ids[id]) return { header: g.header, name: g.ids[id], pool: g.pool };
@@ -9252,6 +9257,7 @@
   }
 
   UI.KeyboardDisplay = KeyboardDisplay;
+  UI.setPsxRowKind = (kind) => { psxRowKind = kind === 'gsf' ? 'gsf' : 'psf'; };
   UI.PIANO_KEY_LEN = PIANO_KEY_LEN; // 動画書き出し(src/video/videoExport.js)の鍵盤の厚み
   UI.buildRollTracksFromRegSnapshots = buildRollTracksFromRegSnapshotsPure; // roll-builders.js(Worker)用
   UI.NoteTimelineBuilder = NoteTimelineBuilder; // ライブ表示(追記)の検証(tools/headless/live-roll-test.js)用

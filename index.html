@@ -299,7 +299,7 @@
          #xxxFileHeader / #xxxFileStatus だけはこの箱から鍵盤表示側へ付け替えて表示する -->
   <div id="soundFileControls" hidden>
       <!-- multiple: PSF の .minipsf と、_lib で参照する .psflib を一緒に選べるように(先頭の曲ファイルを開く) -->
-      <input type="file" id="soundFile" accept=".nsf,.nsfe,.spc,.kss,.gbs,.hes,.vgm,.vgz,.psf,.minipsf,.psflib,.zip,.7z,.rar,.rsn,.lzh,.lha,.mml,.txt,.dmc,.nes,.fds,.gb,.gbc,.pce,.sgx,.cue,.ccd,.chd,.bin,.img,.iso,.sub,.wav,.mp3,.ogg,.flac,.m4a" multiple style="display:none" />
+      <input type="file" id="soundFile" accept=".nsf,.nsfe,.spc,.kss,.gbs,.hes,.vgm,.vgz,.psf,.minipsf,.psflib,.gsf,.minigsf,.gsflib,.zip,.7z,.rar,.rsn,.lzh,.lha,.mml,.txt,.dmc,.nes,.fds,.gb,.gbc,.pce,.sgx,.cue,.ccd,.chd,.bin,.img,.iso,.sub,.wav,.mp3,.ogg,.flac,.m4a" multiple style="display:none" />
       <!-- 内部的にフォーマット別ロジックを呼び出すための非表示input（互換用） -->
       <input type="file" id="nsfFile" accept=".nsf,.nsfe" style="display:none" />
       <input type="file" id="spcFile" accept=".spc" style="display:none" />
@@ -307,7 +307,7 @@
       <input type="file" id="gbsFile" accept=".gbs" style="display:none" />
       <input type="file" id="hesFile" accept=".hes" style="display:none" />
       <input type="file" id="vgmFile" accept=".vgm,.vgz" style="display:none" />
-      <input type="file" id="psfFile" accept=".psf,.minipsf" style="display:none" />
+      <input type="file" id="psfFile" accept=".psf,.minipsf,.gsf,.minigsf" style="display:none" />
 
       <!-- アーカイブ(zip/7z/rar)のファイル名。開いた時だけ表示し、置き場は鍵盤表示のファイル情報
            ペインの一番上(main.js syncKeyboardFileInfo が #archiveBar ごと付け替える)。
@@ -638,6 +638,7 @@
   <script src="src/audio/spc-capture-worker.js"></script>
   <script src="src/audio/hes-capture-worker.js"></script>
   <script src="src/audio/psf-capture-worker.js"></script>
+  <script src="src/audio/gsf-capture-worker.js"></script>
   <script src="src/audio/nes-worklet.js"></script>
   <script src="src/audio/roll-builders.js"></script>
   <script src="src/audio/capture-worker-client.js"></script>
@@ -1055,6 +1056,7 @@
   <script src="src/emulator/psfPlayer.js"></script>
   <script src="src/emulator/psxSampleBank.js"></script>
   <script src="src/audio/psf-stream-player.js"></script>
+  <script src="src/audio/gsf-stream-player.js"></script>
   <script src="src/emulator/spc700.js"></script>
   <script src="src/emulator/spcDsp.js"></script>
   <script src="src/emulator/spcPlayer.js"></script>
@@ -1094,6 +1096,11 @@
   <script src="src/emulator/snes/sgbConsole.js"></script>
   <script src="src/emulator/cpuSm83.js"></script>
   <script src="src/emulator/apuGb.js"></script>
+  <script src="src/gsf/gsfHeader.js"></script>
+  <script src="src/emulator/cpuArm7.js"></script>
+  <script src="src/emulator/gbaSound.js"></script>
+  <script src="src/emulator/gbaBus.js"></script>
+  <script src="src/emulator/gsfPlayer.js"></script>
   <!-- ゲームボーイ本体(GB2VGM、DESIGN-GB-CAPTURE.md)。段階 8a: 骨格。画面への組み込みは 8c -->
   <script src="src/emulator/gb/cart.js"></script>
   <script src="src/emulator/gb/cartMore.js"></script>
@@ -1183,6 +1190,7 @@
   <script src="src/emulator/cps3/cps3State.js"></script>
   <script src="src/emulator/expansion/okim6295.js"></script>
   <script src="src/emulator/expansion/multipcm.js"></script>
+  <script src="src/emulator/gbaMp2k.js"></script>
   <script src="src/emulator/expansion/k007232.js"></script>
   <script src="src/emulator/expansion/k054539.js"></script>
   <script src="src/emulator/expansion/msm5205.js"></script>
@@ -1195,6 +1203,7 @@
   <script src="src/vgm2mml/expansion/dpcmDrums.js"></script>
   <script src="src/vgm2mml/converter.js"></script>
   <script src="src/psf2mml/converter.js"></script>
+  <script src="src/gsf2mml/converter.js"></script>
   <!-- 全マークアップの後・main.js の前。ここで表示言語が確定する -->
   <script src="src/ui/i18nDom.js"></script>
   <script src="src/ui/editorSettings.js"></script>

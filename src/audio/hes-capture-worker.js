@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-11-27 09:59:13
+ * Built by tools/build-capture-workers.ps1 at 2026-12-07 23:45:45
  *
  * regsOnly capture worker bundle (hesCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.hesCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.hesCaptureBuiltAt = '2026-11-27 09:59:13';
+  MML.WorkerBundles.hesCaptureBuiltAt = '2026-12-07 23:45:45';
   MML.WorkerBundles.hesCapture = function () {
 /*
  * HES (Hudson Entertainment Sound / PC Engine) ヘッダ解析
@@ -5995,13 +5995,14 @@
     const n = cap.snapshots.length;
     for (let i = out.length; i < n; i++) {
       if (!cap.snapshots[i]) break; // Worker の鏡像は穴が空かない想定だが、念のため途中で止める
-      out.push(Emu.snapshotPsx(cap.snapshots[i], state.bank));
+      // GSF(GBA)の取り込み(cap.kind === 'gsf'。src/emulator/gbaMp2k.js)も同じ枠に載る
+      out.push(cap.kind === 'gsf' ? Emu.snapshotMp2k(cap.snapshots[i], state.bank, cap.waves) : Emu.snapshotPsx(cap.snapshots[i], state.bank));
     }
     return state.data;
   };
   RollBuild.psf = function (cap, done, opts, state) {
     const frameRate = cap.frameRate || 60;
-    const sr = 44100;
+    const sr = cap.sampleRate || 44100;
     const data = RollBuild.psfObjectSnapshots(cap, state || {});
     const poolMode = (opts && opts.poolMode) || {};
     const snaps = RollBuild.psxFrames(data, poolMode.psx);
@@ -6161,7 +6162,7 @@
         info: {}
       }) };
     }
-    if (format === 'psf') {
+    if (format === 'psf' || format === 'gsf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
       const state = {};
       return { build: (data, done) => ({ timeline: RollBuild.psf(data, done, params, state), info: {} }) };
     }
@@ -6367,8 +6368,12 @@
 
   // PSF専用。msg.info = MML.PSF.load() の結果(_lib 解決はメインスレッドで済ませてから渡す)。
   // 差分: frameLog/snapshots はフレーム数、ramLog/samples は件数で切って送る。
+  // GSF(GBA。msg.format === 'gsf'、msg.info = MML.GSF.load() の結果)も同じ手順で送る。GSF は ramLog が無く、
+  // 代わりに fifoLog(フレームごと)と waves(件数)がある(src/emulator/gbaMp2k.js captureGsfSongAsync)
   async function _runPsf(msg) {
-    const sendRoll = makeRollSender('psf', msg);
+    const gsf = msg.format === 'gsf';
+    const sendRoll = makeRollSender(gsf ? 'gsf' : 'psf', msg);
+    let sentWaves = 0;
     let sentFrames = 0, sentRam = 0, sentSamples = 0;
     let metaSent = false;
     const onProgress = (done, total, cap) => {
@@ -6378,11 +6383,16 @@
         frameStart: sentFrames,
         frameLog: cap.frameLog.slice(sentFrames, n),
         snapshots: cap.snapshots.slice(sentFrames, n),
-        ramStart: sentRam, ramLog: cap.ramLog.slice(sentRam),
+        ramStart: sentRam, ramLog: gsf ? [] : cap.ramLog.slice(sentRam),
         sampleStart: sentSamples, samples: cap.samples.slice(sentSamples),
       };
-      sentFrames = n; sentRam = cap.ramLog.length; sentSamples = cap.samples.length;
-      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; }
+      if (gsf) {
+        chunk.fifoLog = cap.fifoLog.slice(sentFrames, n);
+        chunk.waveStart = sentWaves; chunk.waves = cap.waves.slice(sentWaves); sentWaves = cap.waves.length;
+        chunk.mp2k = cap.mp2k;
+      }
+      sentFrames = n; sentRam = gsf ? 0 : cap.ramLog.length; sentSamples = cap.samples.length;
+      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; if (gsf) { chunk.meta.kind = 'gsf'; chunk.meta.sampleRate = cap.sampleRate; } }
       global.postMessage(chunk);
       if (sendRoll) sendRoll(cap, n, total);
     };
@@ -6392,8 +6402,8 @@
       yieldFn: macroYield,
       sliceBudgetMs: WORKER_SLICE_MS
     });
-    const cap = await Emu.capturePsfSongAsync(msg.info, opt, onProgress);
-    global.postMessage({ type: 'done', cancelled, bios: cap.bios });
+    const cap = await (gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync)(msg.info, opt, onProgress);
+    global.postMessage({ type: 'done', cancelled, bios: cap.bios, status: cap.status, mp2k: cap.mp2k });
   }
 
   global.onmessage = async (e) => {
@@ -6412,9 +6422,9 @@
       return;
     }
 
-    if (msg.format === 'psf') {
-      if (typeof Emu.capturePsfSongAsync !== 'function') {
-        global.postMessage({ type: 'error', message: 'unsupported format in this bundle: psf' });
+    if (msg.format === 'psf' || msg.format === 'gsf') {
+      if (typeof (msg.format === 'gsf' ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync) !== 'function') {
+        global.postMessage({ type: 'error', message: 'unsupported format in this bundle: ' + msg.format });
         return;
       }
       cancelled = false;

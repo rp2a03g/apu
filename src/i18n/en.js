@@ -1592,6 +1592,16 @@
 
     // ---- PSFパネル(PlayStation) ----
     'ヘッダ情報 (PSF: PlayStation)': 'Header (PSF: PlayStation)',
+    'ヘッダ情報 (GSF: Game Boy Advance)': 'Header (GSF: Game Boy Advance)',
+    '{name} は GSF ではありません': '{name} is not a GSF',
+    'GSF のプログラム部が短すぎます': 'The program section of the GSF is too short',
+    'GSF のデータが 32MB を超えています': 'The GSF data exceeds 32MB',
+    'GSF に実行プログラムが含まれていません': 'The GSF contains no program',
+    '.gsflib は曲ではなく共通部品です。.minigsf と一緒に選ぶか、zip のまま開いてください。':
+      '.gsflib is a shared library, not a song. Select it together with a .minigsf, or open the zip as it is.',
+    'この曲は標準のサウンドドライバ(MP2k)を使っていないため、PCM の声は鍵盤・ロール・MML 変換に出ません(PSG の 4 声だけ出ます)。再生と波形はそのまま使えます。':
+      'This song does not use the standard sound driver (MP2k), so its PCM voices do not appear on the keyboard, the piano roll or in MML conversion (only the four PSG voices do). Playback and the waveform view work as usual.',
+    '未定義命令を {n} 回実行しました(再生が正しくない可能性があります)。': 'Executed {n} undefined instructions (playback may be incorrect).',
     '先にPSFファイルを読み込んでください。': 'Load a PSF file first.',
     '_lib        : {libs}': '_lib        : {libs}',
     '曲名        : ': 'Song        : ',

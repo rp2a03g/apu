@@ -332,6 +332,30 @@ $bundles = @(
             'src\audio\roll-builders.js',
             'src\audio\capture-worker-multi-impl.js'
         )
+    },
+    @{
+        # GSF (Game Boy Advance). Same shape as the PSF bundle: the driver voices are shown in the 'psx' rows.
+        Key = 'gsfCapture'
+        Out = 'src\audio\gsf-capture-worker.js'
+        Files = @(
+            'src\emulator\capture.js',
+            'src\emulator\apuGb.js',
+            'src\emulator\cpuArm7.js',
+            'src\emulator\gbaSound.js',
+            'src\emulator\gbaBus.js',
+            'src\emulator\gsfPlayer.js',
+            'src\emulator\expansion\ym2610.js',
+            'src\emulator\expansion\multipcm.js',
+            'src\emulator\psxSampleBank.js',
+            'src\emulator\gbaMp2k.js',
+            'src\ui\keyboard.js',
+            'src\convert\options.js',
+            'src\convert\pitch.js',
+            'src\convert\retrigger.js',
+            'src\convert\toneKey.js',
+            'src\audio\roll-builders.js',
+            'src\audio\capture-worker-multi-impl.js'
+        )
     }
 )
 

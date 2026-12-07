@@ -47,6 +47,16 @@
 - 該当ファイル: `src/emulator/expansion/opllMsx.js`, `src/emulator/expansion/vrc7.js`
 - 現在の既定コアは Nuked-OPLL。これらはA/B比較用に残してある
 
+### MAME QSound HLE (Capcom DL-1425)
+
+- 原典: MAME `src/devices/sound/qsoundhle.cpp`（DSP プログラムの逆アセンブルから起こした高位実装）
+- 著作者: Copyright superctr, Valley Bell
+- ライセンス: BSD-3-Clause（条件は下記「BSD-3-Clause の条件」）
+- 該当ファイル: `src/emulator/expansion/qsound.js` の音の計算部分（声の更新・エコー・パン・FIR・遅延・状態の切り替え。
+  および同じコードを含むキャプチャWorkerバンドル `src/audio/*-capture-worker.js`）
+- 鍵盤表示・変換が使う部分（発音中かどうかの追跡、サンプルの音程の推定）は本プロジェクトの独自コード
+- MAME は DSP 内蔵 ROM を読んで表を引くが、VGM には ROM が入っていないので、表の値は本体に持っている（下記「DL-1425 内蔵 ROM の表」）
+
 ### LZMA SDK (7z の LZMA / LZMA2 展開部)
 
 - 原典: LZMA SDK (Igor Pavlov)
@@ -71,7 +81,6 @@
 | Namco C140 / C352 | MAME `c140.cpp` / `c352.cpp`（C352は superctr による実チップ解析） | `src/emulator/expansion/c140.js`, `c352.js` |
 | Sega MultiPCM | MAME `multipcm.cpp`（ElSemiコア） | `src/emulator/expansion/multipcm.js` |
 | Sega PCM | MAME `segapcm.cpp` | `src/emulator/expansion/segapcm.js` |
-| Capcom QSound | 旧MAME / VGMPlay の HLE `qsound.c` | `src/emulator/expansion/qsound.js` |
 | Capcom CP System III | MAME `cps3_a.cpp`（Copyright David Haywood, Andreas Naive, Tomasz Slanina, ElSemi。BSD-3-Clause） | `src/emulator/expansion/cps3.js` |
 | Capcom CP System III 本体 / Hitachi SH-2 | MAME `cps3.cpp`（同上）、`cpu/sh/sh.cpp` / `sh2.cpp` / `sh7604.cpp`（Copyright R. Belmont, Juergen Buchmueller ほか。BSD-3-Clause）、`machine/intelfsh.cpp` | `src/emulator/cps3/sh2.js`, `cps3Machine.js` |
 | ZOOM ZSG-2 / タイトー ZOOM 音源基板 | MAME `zsg2.cpp`（Copyright Olivier Galibert, R. Belmont, hap, superctr。BSD-3-Clause）、`taito_zm.cpp`（Copyright Olivier Galibert, hap, superctr, cam900。BSD-3-Clause） | `src/emulator/expansion/zsg2.js`, `src/emulator/zsg2/zoomBoard.js` |
@@ -139,7 +148,7 @@ FDS ドライブの待ち時間(ヘッド終端から 50000 サイクル、1 バ
 表す数値で、NESdev Wiki にも同じ値がある。Mesen 2 は GPL-3.0 で、本体の GPL-2.0 とは両立しないため、
 コードの移植はしない方針(参照だけ)。
 
-BSD-3-Clause（MAME の `c352.cpp` / `multipcm.cpp`）の条件：
+BSD-3-Clause の条件（MAME の `c352.cpp` / `multipcm.cpp` / `qsoundhle.cpp`）：
 
 ```
 Redistribution and use in source and binary forms, with or without modification,
@@ -174,6 +183,14 @@ DAMAGE.
 実機の値そのもので、fullsnes をはじめとするハードウェア資料に公表されている
 定数表である。突き合わせには blargg の snes_spc / snes9x `SPC_DSP.cpp` の
 `gauss[512]` を使った。
+
+### DL-1425 内蔵 ROM の表（QSound）
+
+`src/emulator/expansion/qsound.js` の `DRY_MIX` / `WET_MIX` / `LINEAR_MIX`（パンの係数、各 33 個）、`FILTER_DATA` / `FILTER_DATA2`
+（空間フィルタの FIR 係数、95 個×5 本と 209 個）、`ADPCM_STEP`（16 個）は、Capcom DL-1425（AT&T DSP16A）の内蔵 ROM に
+焼かれている実機の値そのもので、superctr による DSP プログラムの解析で公表されている定数表である。
+値は libvgm（ValleyBell）の `emu/cores/qsound_ctr.c`（superctr, Valley Bell 作）に載っているものと突き合わせた。
+SNES DSP のガウス補間テーブルや OPLL の音色 ROM と同じく、チップの挙動を表す数値として持っている。
 
 ### CPU命令テスト
 

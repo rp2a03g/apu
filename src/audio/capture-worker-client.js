@@ -669,24 +669,34 @@
   // info は MML.PSF.load() の結果(_lib 解決済み)。onProgress には「育っていく同じ cap 参照」
   // ({frameLog, ramLog, snapshots, samples, frameRate, samplesPerFrame, totalFrames})を渡す。
   // PsfReplayStreamPlayer はこの参照を共有して、埋まったフレームまで再生する。
-  Emu.capturePsfSongWorkerAsync = function (info, opt = {}, onProgress = null) {
-    if (!opt.regsOnly) return Emu.capturePsfSongAsync(info, opt, onProgress);
-    const probes = () => [
+  // GSF(GBA)も同じ手順(kind = 'gsf'。バンドルは gsfCapture、取り込みは Emu.captureGsfSongAsync)
+  Emu.capturePsfSongWorkerAsync = function (info, opt = {}, onProgress = null) { return _captureCpuPoolWorker('psf', info, opt, onProgress); };
+  Emu.captureGsfSongWorkerAsync = function (info, opt = {}, onProgress = null) { return _captureCpuPoolWorker('gsf', info, opt, onProgress); };
+  function _captureCpuPoolWorker(kind, info, opt, onProgress) {
+    const gsf = kind === 'gsf';
+    const captureLocal = gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync;
+    const bundleKey = gsf ? 'gsfCapture' : 'psfCapture';
+    if (!opt.regsOnly) return captureLocal(info, opt, onProgress);
+    const probes = () => (gsf ? [
+      Emu.CPUArm7, Emu.GbaSound, Emu.GbaBus, Emu.GsfPlayer, Emu.APUGb,
+      Emu.captureGsfSongAsync, Emu.snapshotMp2k, Emu.PsxSampleBank,
+    ] : [
       MML.PSF && MML.PSF.load, Emu.CPUR3000, Emu.SpuPsx, Emu.PsxBus, Emu.PsxBios, Emu.PsfPlayer,
       Emu.capturePsfSongAsync, Emu.PsfReplay, Emu.PsxSampleBank, Emu.snapshotPsx,
+    ]).concat([
       Emu.SamplePitchUtil && Emu.SamplePitchUtil.detectCps, Emu.PoolChannelRegrouper,
       MML.RollBuild && MML.RollBuild.psf,
       MML.UI && MML.UI.buildRollTracksFromRegSnapshots
-    ].concat(_rollProbes());
+    ].concat(_rollProbes()));
     const runFallback = () => {
-      const localRoll = _makeLocalRollDriver('psf', opt.roll);
-      if (!localRoll) return Emu.capturePsfSongAsync(info, opt, onProgress);
-      return Emu.capturePsfSongAsync(info, opt, (done, total, cap) => {
+      const localRoll = _makeLocalRollDriver(kind, opt.roll);
+      if (!localRoll) return captureLocal(info, opt, onProgress);
+      return captureLocal(info, opt, (done, total, cap) => {
         if (onProgress) onProgress(done, total, cap);
         localRoll(cap.frameLog.length, total, cap);
       });
     };
-    const url = _prepareBundle('psfCapture', probes());
+    const url = _prepareBundle(bundleKey, probes());
     if (!url) return runFallback();
 
     return new Promise((resolve) => {
@@ -695,7 +705,7 @@
         worker = new Worker(url);
       } catch (e) {
         console.warn('[capture-worker] Worker起動失敗。メインスレッドへフォールバック:', e);
-        _markUnusable('psfCapture');
+        _markUnusable(bundleKey);
         resolve(runFallback());
         return;
       }
@@ -703,6 +713,7 @@
         frameLog: [], ramLog: [], snapshots: [], samples: [],
         frameRate: 60, samplesPerFrame: 735, totalFrames: 0, bios: null,
       };
+      if (gsf) Object.assign(mirror, { kind: 'gsf', fifoLog: [], waves: [], tracks: [], mp2k: { found: false, base: 0, firstFrame: -1 }, status: null });
       let settled = false;
       let sawProgress = false;
       let rescueRoll = null;
@@ -716,12 +727,12 @@
       const failover = (message) => {
         if (settled) return;
         if (!sawProgress) {
-          console.warn('[capture-worker] Workerエラー(psf)。メインスレッドへフォールバック:', message);
+          console.warn(`[capture-worker] Workerエラー(${kind})。メインスレッドへフォールバック:`, message);
           settled = true;
           try { worker.terminate(); } catch (e) { /* ignore */ }
           resolve(runFallback());
         } else {
-          console.warn('[capture-worker] Workerが途中で失敗(psf)。取得済み範囲で打ち切ります:', message);
+          console.warn(`[capture-worker] Workerが途中で失敗(${kind})。取得済み範囲で打ち切ります:`, message);
           finish();
         }
       };
@@ -735,7 +746,10 @@
           for (let i = 0; i < m.frameLog.length; i++) {
             mirror.frameLog[m.frameStart + i] = m.frameLog[i];
             mirror.snapshots[m.frameStart + i] = m.snapshots[i];
+            if (m.fifoLog) mirror.fifoLog[m.frameStart + i] = m.fifoLog[i];
           }
+          if (m.waves) for (let i = 0; i < m.waves.length; i++) mirror.waves[m.waveStart + i] = m.waves[i];
+          if (m.mp2k) mirror.mp2k = m.mp2k;
           for (let i = 0; i < m.ramLog.length; i++) mirror.ramLog[m.ramStart + i] = m.ramLog[i];
           for (let i = 0; i < m.samples.length; i++) mirror.samples[m.sampleStart + i] = m.samples[i];
           if (opt.shouldCancel && opt.shouldCancel()) { finish(); return; }
@@ -747,10 +761,11 @@
             opt.roll.onRoll(m.timeline, m.info || {});
           }
         } else if (m.type === 'rollError') {
-          console.warn('[capture-worker] Worker内ロール構築が失敗(psf)。メインスレッド構築へ切替:', m.message);
-          rescueRoll = _makeLocalRollDriver('psf', opt.roll);
+          console.warn(`[capture-worker] Worker内ロール構築が失敗(${kind})。メインスレッド構築へ切替:`, m.message);
+          rescueRoll = _makeLocalRollDriver(kind, opt.roll);
         } else if (m.type === 'done') {
           mirror.bios = m.bios || null;
+          if (gsf) { mirror.status = m.status || null; if (m.mp2k) mirror.mp2k = m.mp2k; }
           finish();
         } else if (m.type === 'error') {
           failover(m.message);
@@ -758,7 +773,7 @@
       };
       worker.onerror = (e) => failover(e.message || e);
 
-      worker.postMessage({ cmd: 'capture', format: 'psf', info,
+      worker.postMessage({ cmd: 'capture', format: kind, info,
         opt: Object.assign(_cloneableOpt(opt), { roll: _cloneableRoll(opt.roll) }) });
     });
   };

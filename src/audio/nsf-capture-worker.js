@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-11-27 09:59:13
+ * Built by tools/build-capture-workers.ps1 at 2026-12-07 23:45:45
  *
  * regsOnly capture worker bundle (nsfCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.nsfCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.nsfCaptureBuiltAt = '2026-11-27 09:59:13';
+  MML.WorkerBundles.nsfCaptureBuiltAt = '2026-12-07 23:45:45';
   MML.WorkerBundles.nsfCapture = function () {
 /*
  * NSF (Nintendo Sound Format) 1.x 128バイトヘッダ生成 / NSFe(チャンク形式)の解析
@@ -5655,7 +5655,10 @@
     // PSF(PS1): ボイス番号は実機どおり0始まりで表示(PX1=Voice0)。ドライバがボイスを動的に割り当てるので pool
     // poolModes: 表示モード切替の段(既定は2段 logical/phys)。PSF はドライバ内部トラック単位の「トラック」を先頭に足す。
     // VGM のプール式チップはドライバが見えないので、代わりに「音色」(音色×声部のレーン。Emu.PoolToneVoicer)を先頭に足す
-    { header: 'SPU (CXD2922 , PlayStation)', prefix: 'PX', name: (id) => 'V' + (+id.slice(2) - 1), pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
+    // ★PX の行には GSF(GBA)の声も載る(main.js が UI.setPsxRowKind('gsf') で切り替える。src/emulator/gbaMp2k.js)。
+    //   その時は見出しと、声そのまま表示の行名(PCM の声 12 本 + PSG 4 声)が変わる
+    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
+      name: (id) => { const n = +id.slice(2) - 1; return (psxRowKind === 'gsf' && GBA_ROW_NAMES[n]) || 'V' + n; }, pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
     { header: 'QSound (DL-1425 , Capcom CPS2)', prefix: 'QS', name: (id) => 'PCM' + id.slice(2), pool: 'qsound', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'CPS3 (Capcom CP System III)', prefix: 'C3', name: (id) => 'PCM' + id.slice(2), pool: 'cps3', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'ZSG-2 (ZOOM , Taito FX-1B / G-NET)', prefix: 'ZS', name: (id) => 'PCM' + id.slice(2), pool: 'zsg2', poolModes: ['tone', 'logical', 'phys'] },
@@ -5673,6 +5676,8 @@
     { header: 'RF5C164 (Mega-CD PCM)', prefix: 'RC', name: (id) => 'PCM' + id.slice(2) },
     { header: 'RF5C68 (PCM)', prefix: 'RB', name: (id) => 'PCM' + id.slice(2) },
   ];
+  let psxRowKind = 'psf';
+  const GBA_ROW_NAMES = ['V0', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'V10', 'V11', 'SQ1', 'SQ2', 'WAVE', 'NOISE'];
   function getChannelDisplay(id) {
     for (const g of CHANNEL_DISPLAY_GROUPS) {
       if (g.ids && g.ids[id]) return { header: g.header, name: g.ids[id], pool: g.pool };
@@ -14324,6 +14329,7 @@
   }
 
   UI.KeyboardDisplay = KeyboardDisplay;
+  UI.setPsxRowKind = (kind) => { psxRowKind = kind === 'gsf' ? 'gsf' : 'psf'; };
   UI.PIANO_KEY_LEN = PIANO_KEY_LEN; // 動画書き出し(src/video/videoExport.js)の鍵盤の厚み
   UI.buildRollTracksFromRegSnapshots = buildRollTracksFromRegSnapshotsPure; // roll-builders.js(Worker)用
   UI.NoteTimelineBuilder = NoteTimelineBuilder; // ライブ表示(追記)の検証(tools/headless/live-roll-test.js)用
@@ -15034,13 +15040,14 @@
     const n = cap.snapshots.length;
     for (let i = out.length; i < n; i++) {
       if (!cap.snapshots[i]) break; // Worker の鏡像は穴が空かない想定だが、念のため途中で止める
-      out.push(Emu.snapshotPsx(cap.snapshots[i], state.bank));
+      // GSF(GBA)の取り込み(cap.kind === 'gsf'。src/emulator/gbaMp2k.js)も同じ枠に載る
+      out.push(cap.kind === 'gsf' ? Emu.snapshotMp2k(cap.snapshots[i], state.bank, cap.waves) : Emu.snapshotPsx(cap.snapshots[i], state.bank));
     }
     return state.data;
   };
   RollBuild.psf = function (cap, done, opts, state) {
     const frameRate = cap.frameRate || 60;
-    const sr = 44100;
+    const sr = cap.sampleRate || 44100;
     const data = RollBuild.psfObjectSnapshots(cap, state || {});
     const poolMode = (opts && opts.poolMode) || {};
     const snaps = RollBuild.psxFrames(data, poolMode.psx);
@@ -15200,7 +15207,7 @@
         info: {}
       }) };
     }
-    if (format === 'psf') {
+    if (format === 'psf' || format === 'gsf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
       const state = {};
       return { build: (data, done) => ({ timeline: RollBuild.psf(data, done, params, state), info: {} }) };
     }

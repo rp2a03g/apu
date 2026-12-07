@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-11-27 09:59:13
+ * Built by tools/build-capture-workers.ps1 at 2026-12-07 23:45:45
  *
  * regsOnly capture worker bundle (psfCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.psfCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.psfCaptureBuiltAt = '2026-11-27 09:59:13';
+  MML.WorkerBundles.psfCaptureBuiltAt = '2026-12-07 23:45:45';
   MML.WorkerBundles.psfCapture = function () {
 /*
  * PSF (Portable Sound Format) 容器 / PS-EXE 解析
@@ -4984,6 +4984,8 @@
     }
     // ノートの束ね先(group)とトラック番号。音色モード(Emu.PoolToneVoicer)が差し替える
     _groupOf(c, midi) {
+      // c.psg(GBA の PSG の声。src/emulator/gbaMp2k.js): ドライバが分からない曲ではトラックが無いので、声ごとに 1 パート
+      if (c.track < 0 && c.psg !== undefined) return { group: 'g' + c.psg, track: -1 };
       return { group: c.track >= 0 ? 't' + c.track : 's' + (c.sample ? c.sample.start : (c.noise ? 'n' : 'x')), track: c.track >= 0 ? c.track : -1 };
     }
     _idleOf(lane) {
@@ -5912,7 +5914,10 @@
     // PSF(PS1): ボイス番号は実機どおり0始まりで表示(PX1=Voice0)。ドライバがボイスを動的に割り当てるので pool
     // poolModes: 表示モード切替の段(既定は2段 logical/phys)。PSF はドライバ内部トラック単位の「トラック」を先頭に足す。
     // VGM のプール式チップはドライバが見えないので、代わりに「音色」(音色×声部のレーン。Emu.PoolToneVoicer)を先頭に足す
-    { header: 'SPU (CXD2922 , PlayStation)', prefix: 'PX', name: (id) => 'V' + (+id.slice(2) - 1), pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
+    // ★PX の行には GSF(GBA)の声も載る(main.js が UI.setPsxRowKind('gsf') で切り替える。src/emulator/gbaMp2k.js)。
+    //   その時は見出しと、声そのまま表示の行名(PCM の声 12 本 + PSG 4 声)が変わる
+    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
+      name: (id) => { const n = +id.slice(2) - 1; return (psxRowKind === 'gsf' && GBA_ROW_NAMES[n]) || 'V' + n; }, pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
     { header: 'QSound (DL-1425 , Capcom CPS2)', prefix: 'QS', name: (id) => 'PCM' + id.slice(2), pool: 'qsound', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'CPS3 (Capcom CP System III)', prefix: 'C3', name: (id) => 'PCM' + id.slice(2), pool: 'cps3', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'ZSG-2 (ZOOM , Taito FX-1B / G-NET)', prefix: 'ZS', name: (id) => 'PCM' + id.slice(2), pool: 'zsg2', poolModes: ['tone', 'logical', 'phys'] },
@@ -5930,6 +5935,8 @@
     { header: 'RF5C164 (Mega-CD PCM)', prefix: 'RC', name: (id) => 'PCM' + id.slice(2) },
     { header: 'RF5C68 (PCM)', prefix: 'RB', name: (id) => 'PCM' + id.slice(2) },
   ];
+  let psxRowKind = 'psf';
+  const GBA_ROW_NAMES = ['V0', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'V10', 'V11', 'SQ1', 'SQ2', 'WAVE', 'NOISE'];
   function getChannelDisplay(id) {
     for (const g of CHANNEL_DISPLAY_GROUPS) {
       if (g.ids && g.ids[id]) return { header: g.header, name: g.ids[id], pool: g.pool };
@@ -14581,6 +14588,7 @@
   }
 
   UI.KeyboardDisplay = KeyboardDisplay;
+  UI.setPsxRowKind = (kind) => { psxRowKind = kind === 'gsf' ? 'gsf' : 'psf'; };
   UI.PIANO_KEY_LEN = PIANO_KEY_LEN; // 動画書き出し(src/video/videoExport.js)の鍵盤の厚み
   UI.buildRollTracksFromRegSnapshots = buildRollTracksFromRegSnapshotsPure; // roll-builders.js(Worker)用
   UI.NoteTimelineBuilder = NoteTimelineBuilder; // ライブ表示(追記)の検証(tools/headless/live-roll-test.js)用
@@ -17437,13 +17445,14 @@
     const n = cap.snapshots.length;
     for (let i = out.length; i < n; i++) {
       if (!cap.snapshots[i]) break; // Worker の鏡像は穴が空かない想定だが、念のため途中で止める
-      out.push(Emu.snapshotPsx(cap.snapshots[i], state.bank));
+      // GSF(GBA)の取り込み(cap.kind === 'gsf'。src/emulator/gbaMp2k.js)も同じ枠に載る
+      out.push(cap.kind === 'gsf' ? Emu.snapshotMp2k(cap.snapshots[i], state.bank, cap.waves) : Emu.snapshotPsx(cap.snapshots[i], state.bank));
     }
     return state.data;
   };
   RollBuild.psf = function (cap, done, opts, state) {
     const frameRate = cap.frameRate || 60;
-    const sr = 44100;
+    const sr = cap.sampleRate || 44100;
     const data = RollBuild.psfObjectSnapshots(cap, state || {});
     const poolMode = (opts && opts.poolMode) || {};
     const snaps = RollBuild.psxFrames(data, poolMode.psx);
@@ -17603,7 +17612,7 @@
         info: {}
       }) };
     }
-    if (format === 'psf') {
+    if (format === 'psf' || format === 'gsf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
       const state = {};
       return { build: (data, done) => ({ timeline: RollBuild.psf(data, done, params, state), info: {} }) };
     }
@@ -17809,8 +17818,12 @@
 
   // PSF専用。msg.info = MML.PSF.load() の結果(_lib 解決はメインスレッドで済ませてから渡す)。
   // 差分: frameLog/snapshots はフレーム数、ramLog/samples は件数で切って送る。
+  // GSF(GBA。msg.format === 'gsf'、msg.info = MML.GSF.load() の結果)も同じ手順で送る。GSF は ramLog が無く、
+  // 代わりに fifoLog(フレームごと)と waves(件数)がある(src/emulator/gbaMp2k.js captureGsfSongAsync)
   async function _runPsf(msg) {
-    const sendRoll = makeRollSender('psf', msg);
+    const gsf = msg.format === 'gsf';
+    const sendRoll = makeRollSender(gsf ? 'gsf' : 'psf', msg);
+    let sentWaves = 0;
     let sentFrames = 0, sentRam = 0, sentSamples = 0;
     let metaSent = false;
     const onProgress = (done, total, cap) => {
@@ -17820,11 +17833,16 @@
         frameStart: sentFrames,
         frameLog: cap.frameLog.slice(sentFrames, n),
         snapshots: cap.snapshots.slice(sentFrames, n),
-        ramStart: sentRam, ramLog: cap.ramLog.slice(sentRam),
+        ramStart: sentRam, ramLog: gsf ? [] : cap.ramLog.slice(sentRam),
         sampleStart: sentSamples, samples: cap.samples.slice(sentSamples),
       };
-      sentFrames = n; sentRam = cap.ramLog.length; sentSamples = cap.samples.length;
-      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; }
+      if (gsf) {
+        chunk.fifoLog = cap.fifoLog.slice(sentFrames, n);
+        chunk.waveStart = sentWaves; chunk.waves = cap.waves.slice(sentWaves); sentWaves = cap.waves.length;
+        chunk.mp2k = cap.mp2k;
+      }
+      sentFrames = n; sentRam = gsf ? 0 : cap.ramLog.length; sentSamples = cap.samples.length;
+      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; if (gsf) { chunk.meta.kind = 'gsf'; chunk.meta.sampleRate = cap.sampleRate; } }
       global.postMessage(chunk);
       if (sendRoll) sendRoll(cap, n, total);
     };
@@ -17834,8 +17852,8 @@
       yieldFn: macroYield,
       sliceBudgetMs: WORKER_SLICE_MS
     });
-    const cap = await Emu.capturePsfSongAsync(msg.info, opt, onProgress);
-    global.postMessage({ type: 'done', cancelled, bios: cap.bios });
+    const cap = await (gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync)(msg.info, opt, onProgress);
+    global.postMessage({ type: 'done', cancelled, bios: cap.bios, status: cap.status, mp2k: cap.mp2k });
   }
 
   global.onmessage = async (e) => {
@@ -17854,9 +17872,9 @@
       return;
     }
 
-    if (msg.format === 'psf') {
-      if (typeof Emu.capturePsfSongAsync !== 'function') {
-        global.postMessage({ type: 'error', message: 'unsupported format in this bundle: psf' });
+    if (msg.format === 'psf' || msg.format === 'gsf') {
+      if (typeof (msg.format === 'gsf' ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync) !== 'function') {
+        global.postMessage({ type: 'error', message: 'unsupported format in this bundle: ' + msg.format });
         return;
       }
       cancelled = false;

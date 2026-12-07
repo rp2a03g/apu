@@ -713,6 +713,8 @@
     }
     // ノートの束ね先(group)とトラック番号。音色モード(Emu.PoolToneVoicer)が差し替える
     _groupOf(c, midi) {
+      // c.psg(GBA の PSG の声。src/emulator/gbaMp2k.js): ドライバが分からない曲ではトラックが無いので、声ごとに 1 パート
+      if (c.track < 0 && c.psg !== undefined) return { group: 'g' + c.psg, track: -1 };
       return { group: c.track >= 0 ? 't' + c.track : 's' + (c.sample ? c.sample.start : (c.noise ? 'n' : 'x')), track: c.track >= 0 ? c.track : -1 };
     }
     _idleOf(lane) {

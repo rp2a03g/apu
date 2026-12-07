@@ -368,10 +368,12 @@
     // PSF(PlayStation SPU)。VGM には現れない仮想チップで、src/psf2mml/converter.js が header.chips.psx を立てて使う
     // 合成chは実機の24ボイスより多い32本(Emu.POOL_CHIP_CHANNELS.psx)。実機スロットでは24以降は空。
     // トラックモード(PSF2MML.captureData の poolMode 'track')はレーン数が曲で決まり、c.psx.lanes / c.psx.labels
-    // (レーン番号順。'T17-2' 等)を持つ
+    // (レーン番号順。'T17-2' 等)を持つ。
+    // GSF(GBA。src/gsf2mml/converter.js)もこの枠に載る: ドライバが混ぜる前の声を SPU のボイスと同じ形で渡してくる。
+    // その時は c.psx.name('GBA')が元ch名の頭に付く
     if (c.psx) {
       const n = c.psx.lanes || 32;
-      for (let i = 0; i < n; i++) out.push({ id: `psx:${i}`, label: `SPU ${c.psx.labels ? c.psx.labels[i] : 'V' + i}`, kind: 'pcm', chip: 'psx', chipIndex: 0, ch: i });
+      for (let i = 0; i < n; i++) out.push({ id: `psx:${i}`, label: `${c.psx.name || 'SPU'} ${c.psx.labels ? c.psx.labels[i] : 'V' + i}`, kind: 'pcm', chip: 'psx', chipIndex: 0, ch: i });
     }
     // ドラムパート: 音程が取れなかったサンプル発音(打楽器/効果音)を、チップごとに1本へ束ねた
     // 合成チャンネル(src/vgm2mml/expansion/opn.js drumChannelOf)。プール式チップは1組の
@@ -379,7 +381,7 @@
     // kind:'noise' なのは借用先が2A03ノイズch(ノート番号=LFSR周期)だから。ドラムの無い曲では
     // 音符ゼロの空チャンネルになるだけ(YM2413のch7-9と同じ扱い)。
     for (const d of DRUM_CHIPS) {
-      if (c[d.flag]) out.push({ id: `${d.key}:drum`, label: `${d.name} Drums`, kind: 'noise', chip: d.flag, chipIndex: 0, ch: -1 });
+      if (c[d.flag]) out.push({ id: `${d.key}:drum`, label: `${(d.flag === 'psx' && c.psx.name) || d.name} Drums`, kind: 'noise', chip: d.flag, chipIndex: 0, ch: -1 });
     }
     if (c.sn76489) {
       const n = c.sn76489.dual ? 2 : 1;
@@ -1747,7 +1749,9 @@
     if (h.chips.zsg2 && family === 'psg') ignoredNotes.push(`ZSG-2 はサンプルのピッチ解析で音程が取れた区間だけ音符にしています${noPitchNote}。リバーブとコーラス(後段の DSP)は変換しません。`);
     if (h.chips.okim6295 && family === 'psg') ignoredNotes.push(`OKIM6295 はフレーズのピッチ解析で音程が取れた区間だけ音符にしています${noPitchNote}。`);
     if (h.chips.multipcm && family === 'psg') ignoredNotes.push(`MultiPCM はサンプルのピッチ解析で音程が取れた区間だけ音符にしています${noPitchNote}。`);
-    if (h.chips.psx && family === 'psg') ignoredNotes.push(`PlayStation SPU はサンプルのピッチ解析で音程が取れた区間だけ音符にしています${noPitchNote}。`);
+    if (h.chips.psx && family === 'psg') ignoredNotes.push(h.chips.psx.name === 'GBA'
+      ? `GBA の PCM の声はサンプルのピッチ解析で音程が取れた区間だけ音符にしています${noPitchNote}。残響は変換しません。`
+      : `PlayStation SPU はサンプルのピッチ解析で音程が取れた区間だけ音符にしています${noPitchNote}。`);
     const ignoredNote = ignoredNotes.length ? ignoredNotes.join(' ') : null;
 
     let result;
