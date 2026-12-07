@@ -9357,9 +9357,9 @@
     psfFileStatusEl.innerHTML = '<div>' + T('WAV書き出し用レンダリング中…') + '</div>';
     await new Promise(resolve => setTimeout(resolve, 10));
     let cap;
+    const mute = getChannelMuteConfig(true);
     try {
       // 44.1kHz(SPU の実レート)のまま書き出す。鍵盤のch別ミュートを反映(他形式と同じ)
-      const mute = getChannelMuteConfig(true);
       cap = await psfCaptureFull(loadedPsfInfo, {
         durationSeconds: duration, mute: (mute.expansion && mute.expansion.psx) || [],
       }, (done, total) => {
@@ -9375,8 +9375,20 @@
     psfIsRendering = false;
     updatePsfPlayButton();
     const base = (loadedPsfName || 'psf').replace(/\.[^.]*$/, '');
-    // GSF は音源のレート(約 36792Hz)のまま書き出す。行ごとのミュートは反映しない(PCM の声はゲーム側で混ぜ終えているため)
-    const filename = await downloadExportAudio(base, [cap.audioL, cap.audioR], Math.round(psfAudioRate()), 1.0, psfFileStatusEl);
+    // GSF は音源のレート(約 36792Hz)のまま書き出す。行のミュート・音量をいじっている時は、取り込みの記録を
+    // 再生中と同じ規則で鳴らし直す(標準ドライバの曲なら PCM の声 1 本ずつに効く。gsf-stream-player.js)
+    let chans = [cap.audioL, cap.audioR];
+    if (psfIsGsf()) {
+      const m = (mute.expansion && mute.expansion.psx) || [];
+      const volCfg = getChannelVolumeConfig();
+      const v = (volCfg && volCfg.expansion && volCfg.expansion.psx) || [];
+      if (m.some(Boolean) || v.some(x => x !== undefined && x !== 1)) {
+        const frames = vgmPoolModes.psx === 'phys' ? null : psfLaneFrames(vgmPoolModes.psx);
+        const r = MML.Audio.GsfReplayStreamPlayer.renderOffline(cap, { mute: m, vol: v, laneFrames: frames ? (f) => frames[f] || null : null });
+        chans = [r.left, r.right];
+      }
+    }
+    const filename = await downloadExportAudio(base, chans, Math.round(psfAudioRate()), 1.0, psfFileStatusEl);
     psfFileStatusEl.innerHTML = '<div class="ok">' + T('書き出し完了: {file}', { file: filename }) + '</div>' + (psfIsGsf() ? gsfStatusNotice(cap) : psfBiosNotice(cap.bios));
   }
 

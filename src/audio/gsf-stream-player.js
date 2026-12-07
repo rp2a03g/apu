@@ -8,11 +8,14 @@
  *
  * インターフェースは GsfReplayStreamPlayer と同じ(main.js は PSF の枠でこのプレイヤーを使う)。
  *
- * ★行ごとのミュート/音量について: GBA の PCM の声は、ゲームのプログラムが混ぜ終えた 1 本の PCM として届くので、
- *   声 1 本ずつは消せない。できるのは次の 2 つ:
- *     - PSG の 4 声(矩形波 1・2 / 波形 / ノイズ。声の番号 12〜15)は 1 声ずつミュート・音量が効く
- *     - PCM の声(0〜11)は「そのフレームに鳴っている PCM の行が全部ミュートされている」時だけ、PCM 全体を消す
- * ★速度を変えると、PSG は音程が変わらないが PCM は記録を速く / 遅く読むので音程も一緒に変わる(GbaReplay)。
+ * ★行ごとのミュート/音量と速度: GBA の PCM の声は、ゲームのプログラムが混ぜ終えた 1 本の PCM として届く。
+ *   記録そのままでは声 1 本ずつは消せず、速度を変えると音程も変わる。そこで
+ *     - 何もいじっていない間(速度 1、PCM の行のミュート・音量変更なし)は、記録そのままを鳴らす(取り込み元と一致)
+ *     - PCM の行をミュート・音量変更した時と、速度を変えた時は、ドライバの声を自前で混ぜ直す(Emu.Mp2kMixer。
+ *       残響が無いなど少し違う音になる)。標準ドライバの曲だけ
+ *     - 標準ドライバでない曲は声が読めないので、PCM は「鳴っている PCM の行が全部ミュート」の時に全体を消すだけ。
+ *       速度を変えると音程も変わる
+ *     - PSG の 4 声(矩形波 1・2 / 波形 / ノイズ。声の番号 12〜15)はどの曲でも 1 声ずつ効く
  */
 (function (global) {
   'use strict';
@@ -24,8 +27,7 @@
   const SILENCE_SEC = 10;
   const SILENCE_EPS = 1e-4;
   // 生の出力(-1..1)に掛ける係数。他形式との体感音量合わせ。
-  // 曲集 52 本の先頭曲で 8 秒の RMS を測った平均が -24dBFS 前後(tools/headless/gsf-sweep.js)なので、仮に 1.0 にしてある。
-  // 他形式と同じ手順(emu-loudness-balance)での合わせ込みはまだしていない
+  // 曲集 52 本(各 3 曲目、頭 1 秒を除く 19 秒)の生の RMS の中央値が 0.062、同じ測り方の PSF が 0.0995 × 0.60 = 0.060 なので 1.0(2026-12)
   const OUTPUT_GAIN = 1.0;
   const NUM_PCM = 12, NUM_ROWS = 16;
   const PSG_KEYS = ['ch1', 'ch2', 'ch3', 'ch4'];
@@ -121,18 +123,28 @@
       const psg = sound.psg;
       for (const k of PSG_KEYS) { psg.mute[k] = false; psg.vol[k] = 1; }
       const lanes = this._laneFrames ? this._laneFrames(frame) : null;
-      let pcmOn = 0, pcmMuted = 0;
+      let pcmOn = 0, pcmMuted = 0, pcmTouched = false;
+      const gain = this.replay.mixer.gain;
+      gain.fill(1);
+      const pcmRow = (slot, li) => {
+        pcmOn++;
+        const g = this._mute[li] ? 0 : (this._vol[li] !== undefined ? this._vol[li] : 1);
+        if (this._mute[li]) pcmMuted++;
+        // 1 つの声が 2 つの行に出ることがある(余韻)。小さい方に合わせる
+        if (g < gain[slot] || gain[slot] === 1) gain[slot] = g;
+        if (g !== 1) pcmTouched = true;
+      };
       const one = (slot, li) => {
         if (slot >= NUM_PCM && slot < NUM_ROWS) {
           const k = PSG_KEYS[slot - NUM_PCM];
           if (this._mute[li]) psg.mute[k] = true;
           if (this._vol[li] !== undefined) psg.vol[k] = this._vol[li];
-        } else if (slot >= 0 && slot < NUM_PCM) { pcmOn++; if (this._mute[li]) pcmMuted++; }
+        } else if (slot >= 0 && slot < NUM_PCM) pcmRow(slot, li);
       };
       if (!lanes) {
         // 声そのまま: PCM の行は「ミュートされていない行が 1 つも無い」時だけ全体を消す
         for (let i = NUM_PCM; i < NUM_ROWS; i++) one(i, i);
-        for (let i = 0; i < NUM_PCM; i++) { pcmOn++; if (this._mute[i]) pcmMuted++; }
+        for (let i = 0; i < NUM_PCM; i++) pcmRow(i, i);
       } else {
         for (let li = 0; li < lanes.length; li++) {
           const c = lanes[li];
@@ -141,8 +153,20 @@
         const tails = lanes.tails;
         if (tails) for (let k = 0; k < tails.length; k += 2) one(tails[k], tails[k + 1]);
       }
-      const off = pcmOn > 0 && pcmMuted === pcmOn;
+      // 自前の混ぜ直しへ切り替えるか。行の割り当ては画面 1 枚ごとに変わるので、いったん切り替えたら
+      // ミュート・音量が全部元に戻るまでそのまま(行ったり来たりで音が変わり続けないように)
+      const replay = this.replay;
+      if (pcmTouched) this._mixSticky = true;
+      else if (!this._anyRowSetting()) this._mixSticky = false;
+      const mix = replay.canMix && (this._mixSticky || this.speedFactor !== 1);
+      replay.pcmMix = mix;
+      const off = !mix && pcmOn > 0 && pcmMuted === pcmOn;
       sound.fifoMute[0] = off; sound.fifoMute[1] = off;
+    }
+
+    _anyRowSetting() {
+      for (let i = 0; i < this._mute.length; i++) if (this._mute[i] || (this._vol[i] !== undefined && this._vol[i] !== 1)) return true;
+      return false;
     }
 
     _fill(outL, outR) {
@@ -159,7 +183,7 @@
             return;
           }
           if (!replay.ready()) { stalled = true; this._frac = Math.min(this._frac, 1); break; }
-          if (this._laneFrames) { const lf = replay.frame; if (lf !== this._maskFrame) { this._maskFrame = lf; this._applyLaneMask(lf); } }
+          { const lf = replay.frame; if (lf !== this._maskFrame) { this._maskFrame = lf; this._applyLaneMask(lf); } }
           replay.step();
           this._prevL = this._curL; this._prevR = this._curR;
           this._curL = replay.outL; this._curR = replay.outR;
@@ -209,7 +233,7 @@
 
     setSpeed(factor) {
       this.speedFactor = factor;
-      if (this.replay) this.replay.speed = factor;
+      if (this.replay) { this.replay.speed = factor; this._applyChannelSettings(); }
     }
 
     /** songSec: 曲の位置(秒)。再生速度に関係しない(getPosition()と同じ単位) */
@@ -262,6 +286,35 @@
       this.cap = null;
     }
   }
+
+  /**
+   * 取り込み済みの cap を、行のミュート・音量つきで頭から鳴らし直す(WAV 書き出し用。AudioContext 不要)。
+   * 再生中と同じ規則(_applyLaneMask)で、いじった時だけ自前の混ぜ直しになる。
+   * @param {object} cap
+   * @param {{mute?:boolean[], vol?:number[], laneFrames?:function(number):Array|null}} opt
+   * @returns {{left:Float32Array, right:Float32Array, mixed:boolean}} 音源のレート(約 36792Hz)。mixed = 自前の混ぜ直しを使った
+   */
+  GsfReplayStreamPlayer.renderOffline = function (cap, opt) {
+    opt = opt || {};
+    const self = Object.create(GsfReplayStreamPlayer.prototype);
+    self.cap = cap;
+    self.replay = new MML.Emu.GbaReplay(cap);
+    self.speedFactor = 1;
+    self._mute = new Array(NUM_ROWS).fill(false);
+    self._vol = new Array(NUM_ROWS).fill(1);
+    (opt.mute || []).forEach((m, i) => { if (m !== undefined) self._mute[i] = !!m; });
+    (opt.vol || []).forEach((v, i) => { if (v !== undefined) self._vol[i] = Math.max(0, Math.min(2, v)); });
+    self._laneFrames = opt.laneFrames || null;
+    const replay = self.replay, spf = cap.samplesPerFrame, frames = cap.frameLog.length;
+    const left = new Float32Array(frames * spf), right = new Float32Array(frames * spf);
+    let mixed = false;
+    for (let f = 0, o = 0; f < frames; f++) {
+      self._applyLaneMask(f);
+      if (replay.pcmMix) mixed = true;
+      for (let i = 0; i < spf; i++, o++) { replay.step(); left[o] = replay.outL; right[o] = replay.outR; }
+    }
+    return { left, right, mixed };
+  };
 
   GsfReplayStreamPlayer.OUTPUT_GAIN = OUTPUT_GAIN;
   MML.Audio.GsfReplayStreamPlayer = GsfReplayStreamPlayer;

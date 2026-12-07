@@ -1,7 +1,7 @@
 # Sound Emulation Foundry - ppmckc ed.
 
 ブラウザだけで動くファミコン(RP2A03)＋拡張音源のMML制作環境。あわせて
-NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF の再生・可視化・MML変換ができる。
+NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF / GSF の再生・可視化・MML変換ができる。
 
 MMLコンパイラ・6502アセンブラ・NSFジェネレーター・各音源のエミュレータはすべて自前のJavaScriptで、
 外部ライブラリを使っていない。`index.html` をブラウザで開けばそれだけで動く
@@ -28,7 +28,7 @@ MMLを書きながら、音量・音色・ピッチ・ノートの4種類のエ�
   VRC6 / VRC7 / MMC5 / N163 / SUNSOFT 5B / FDS に対応する。エンベロープ(`@v` `@vr` `@@`)、
   ピッチ系(`EP` `MP` `PT` `PS` `s`)、ノートエンベロープ(`EN`)などのppmck拡張コマンドも
   ブラウザ再生とNSF書き出しの両方で動く。バンク切り替え対応なので4KBを超えるチャンネルも書ける
-- **実機の曲を読んで聴く** — NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF(PlayStation、PSF1)。zip・7z・RAR(SPC曲集の .rsn を含む)・LZH/LHA・gzipの中身も開ける。
+- **実機の曲を読んで聴く** — NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF(PlayStation、PSF1)/ GSF(ゲームボーイアドバンス)。zip・7z・RAR(SPC曲集の .rsn を含む)・LZH/LHA・gzipの中身も開ける。
   CPUと音源をエミュレートして鳴らすので、曲送り・シーク・早送り・ch単位のミュートと音量調整ができる
 - **ゲームを遊びながら録音する** — 自前のファミコン(.nes/.fds)と MSX(.rom/.mx1/.mx2/.dsk。MSX1〜MSX2+、turbo R は実 BIOS が要る)の
   エミュレータをブラウザの中で動かし、遊んでいる最中のサウンドレジスタの書き込みを VGM に録る。効果音や処理落ちの入った「ゲームを使った演奏」を
@@ -51,7 +51,7 @@ MMLを書きながら、音量・音色・ピッチ・ノートの4種類のエ�
   声/楽器のプリセットと、区切り・検出のしきい値をスライダーで調整でき、取り込んだ音はWAVで保存できる
 - **音声ファイルに書き出す** — WAV / FLAC / AAC
 - **動画にする** — ピアノロール+鍵盤+MMLエディタ(色分け・再生ハイライト・追随)の絵つきで MP4(H.264 + AAC)。
-  X などにそのまま貼れる。画面構成・解像度・向きは選べる。ファイル再生(NSF/SPC/KSS/GBS/HES/VGM/PSF)も
+  X などにそのまま貼れる。画面構成・解像度・向きは選べる。ファイル再生(NSF/SPC/KSS/GBS/HES/VGM/PSF/GSF)も
   ロール+鍵盤で出せる(Chromium系ブラウザ)
 - **楽譜にする** — MusicXML書き出しと五線表示
 - **外部エディタで書く** — `.mml` をディスク上の正本にして、VS Code や秀丸などで編集できる。
@@ -70,7 +70,7 @@ path or from any static server.
   VRC6 / VRC7 / MMC5 / N163 / SUNSOFT 5B (FME-7) / FDS, with the ppmck extension commands
   (`@v` `@vr` `@@` `EP` `MP` `PT` `PS` `s` `EN` ...) working both in browser playback and
   in the exported NSF. Bank switching is supported, so a channel may exceed 4 KB.
-- **Play chiptune files.** NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF (PSF1), including
+- **Play chiptune files.** NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF (PSF1) / GSF (Game Boy Advance), including
   files inside zip / 7z / RAR (including .rsn SPC sets) / LZH / gzip. The CPU and the sound chips are emulated, so you get track
   select, seeking, fast-forward, and per-channel mute and volume.
 - **Record while you play.** Built-in Famicom/NES (.nes/.fds) and MSX (.rom/.mx1/.mx2/.dsk;
@@ -91,7 +91,7 @@ path or from any static server.
 - **Export audio** as WAV / FLAC / AAC, and **sheet music** as MusicXML.
 - **Export video** as MP4 (H.264 + AAC) with the piano roll, keyboard and the highlighted MML
   editor on screen, ready to post on X. Layout, resolution and orientation are selectable
-  File playback (NSF/SPC/KSS/GBS/HES/VGM/PSF) exports with the roll and keyboard
+  File playback (NSF/SPC/KSS/GBS/HES/VGM/PSF/GSF) exports with the roll and keyboard
   (Chromium-based browsers).
 - **Link to a song.** Opening the app with `?nsf=<file address>&song=<n>` loads that file,
   so an app URL plus a file address makes one shareable link. Nothing is hosted here: the
@@ -122,7 +122,7 @@ original music and program.
 
 ### 実機の曲を聴く・MMLにする
 
-📂 でサウンドファイル（NSF/NSFe・SPC・KSS・GBS・HES・VGM・PSF。zip・7z・RAR・gzipの中身も開ける）を読むと、
+📂 でサウンドファイル（NSF/NSFe・SPC・KSS・GBS・HES・VGM・PSF・GSF。zip・7z・RAR・gzipの中身も開ける）を読むと、
 鍵盤表示にヘッダ情報とチャンネル一覧が出て再生が始まる。タイトル行の ⏮ ▶ ⏹ ⏭ が曲送りと再生で、
 その右で曲が終わったときの挙動を選ぶ。チャンネルごとにミュートと音量スライダーがあり、
 行の色は鍵盤・ピアノロールの色と連動する。
@@ -158,6 +158,18 @@ PSF(PlayStation)は `.psf` と、共通部品 `.psflib` を参照する `.minips
 `.minipsf` は zip のまま開くか、`.psflib` と一緒に選ぶ(ドラッグ&ドロップも複数まとめて落とせる)。
 PS2 の PSF2 には対応していない。
 
+GSF(ゲームボーイアドバンス)は `.gsf` と、共通部品 `.gsflib` を参照する `.minigsf` を開ける(置き方は PSF と同じ)。
+GBA の音は、ゲームのプログラムがサンプルを混ぜ終えた 1 本の PCM として音源へ届くので、音源を見ても音符は分からない。
+そこで、多くのゲームが使う標準のサウンドドライバ(MusicPlayer2000。Sappy、m4a とも呼ばれる)が RAM に持っている
+「混ぜる前の声」を読んで、鍵盤・ピアノロール・MML 変換に使う。PSG の 4 声(矩形波 2・波形・ノイズ)は音源のレジスタから読む。
+
+- 標準ドライバの曲: ドライバのトラックごとに行が出る。行のミュートと音量、速度変更に対応。
+  何もいじっていない間は取り込んだ音をそのまま鳴らし、PCM の行をミュート・音量変更した時と速度を変えた時だけ、
+  声を自前で混ぜ直す(残響が付かないなど、少し違う音になる)
+- 標準ドライバでない曲(任天堂の一部の内製タイトルなど): 再生と波形は出るが、鍵盤・ロール・MML 変換に出るのは PSG の 4 声だけ。
+  速度を変えると PCM の音程も一緒に変わる
+- BIOS は要らない(曲が使う BIOS の機能は自前で用意している)
+
 #### URLで曲を指すリンクを作る
 
 `?nsf=<ファイルのアドレス>` を付けて開くと、そのアドレスからファイルを取ってきた状態で立ち上がる。
@@ -169,7 +181,7 @@ PS2 の PSF2 には対応していない。
 https://rp2a03g.github.io/apu/?nsf=https%3A%2F%2Fraw.githubusercontent.com%2F<user>%2F<repo>%2Fmain%2Fsong.nsf&song=3
 ```
 
-対応形式は 📂 で開けるものと同じ(NSF/NSFe・SPC・KSS・GBS・HES・VGM・PSF・zip・7z・rar)で、
+対応形式は 📂 で開けるものと同じ(NSF/NSFe・SPC・KSS・GBS・HES・VGM・PSF・GSF・zip・7z・rar)で、
 アドレスに拡張子が無くてもファイルの先頭(マジック)から判別する。
 
 このツールはファイルを一切預からない。リンクを踏んだ人のブラウザが毎回そのアドレスから
@@ -291,7 +303,7 @@ Nuked-OPN2 由来の部分は LGPL-2.1 なので、その本文も [LICENSE.LGPL
 
 ### 扱う音楽データについて
 
-NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF といった入力ファイル、およびそこから変換して得られる
+NSF / NSFe / SPC / KSS / GBS / HES / VGM / PSF / GSF といった入力ファイル、およびそこから変換して得られる
 MML・NSF・波形データには、原曲と元のプログラムの権利が及ぶ。
 
 ## 既知の制限

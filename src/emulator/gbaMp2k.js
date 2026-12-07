@@ -24,6 +24,7 @@
  * ★音符の頭(キーオン)は statusFlags へ 0x80 を書く瞬間を見張って数える(gbaBus.js の watch)。画面 1 枚ごとの
  *   読み取りだけでは、同じ声が同じ高さで鳴り直したのを見落とすため。
  * ★圧縮サンプル(type 0x20。差分 4bit)の展開は記憶で書いたもので、実物との突き合わせはまだしていない。
+ *   曲集の標準ドライバ 44 本(各 6 曲、8 秒)に圧縮サンプルを使う曲が無く、確かめる材料が無い(2026-12)。
  *
  * DOM 非依存(INV-4)。取り込み Worker でも使う。
  */
@@ -305,12 +306,124 @@
   };
 
   /**
+   * ドライバの PCM の声を、画面 1 枚ごとの状態(cap.snapshots)とサンプル(cap.samples)から自前で混ぜ直す。
+   * 記録した FIFO の値は「ゲームが混ぜ終えた 1 本」なので、声を 1 本ずつ消す・音量を変える・速度を変えても音程を保つ、は
+   * できない。それをしたい時だけ GbaReplay がこちらへ切り替える(何もいじっていない時は記録そのままを鳴らす)。
+   *
+   * ドライバと同じ作り: 混ぜる周波数(pcmFreq。曲ごとに 5734〜42048Hz)の刻みで、声ごとに
+   *   位置 += frequency / pcmFreq、 出力 += (サンプル(8bit) × envelopeVolumeRight/Left) >> 8
+   * を足して 8bit に収める。補間はしない(ドライバもしない)。
+   * ★ドライバとの違い(分かっているもの):
+   *   - 残響(SoundInfo の reverb)は作らない
+   *   - 声の状態は画面 1 枚ごとの読み取りなので、鳴り始めと音量の変化がドライバより最大 1 枚ぶん遅れる
+   *   - 鳴っている途中でサンプルを差し替える声は追わない(鳴り始めのサンプルのまま)
+   *   - ゲームが独自に手を入れたドライバ(補間つきなど)は、そのぶん違う音になる
+   *   ★確かめ方: 記録した FIFO の値との相関。曲集 42 本で 0.81〜0.998(中央 0.96)、大きさの比は 0.89〜1.09(2026-12)
+   *   - 標準ドライバでない曲では声が読めないので、何も鳴らない(GbaReplay が切り替えない)
+   */
+  class Mp2kMixer {
+    constructor(cap) {
+      this.cap = cap;
+      this.gain = new Float32Array(NUM_VOICES).fill(1); // 声ごとの音量(0 = ミュート)
+      this.pos = new Float64Array(NUM_VOICES);          // サンプル上の位置
+      this.step = new Float64Array(NUM_VOICES);
+      this.envL = new Int32Array(NUM_VOICES); this.envR = new Int32Array(NUM_VOICES);
+      this.smp = new Array(NUM_VOICES).fill(null);
+      this.serial = new Int32Array(NUM_VOICES).fill(-1);
+      this.ids = new Int32Array(NUM_VOICES).fill(-1);    // 鳴り始めのサンプル(cap.samples の添字)
+      this.done = new Uint8Array(NUM_VOICES);           // ループしないサンプルを鳴らし切った
+      this.pcmFreq = 0;
+      this.frame = -1;
+      this.l = 0; this.r = 0;
+    }
+    reset() { this.smp.fill(null); this.serial.fill(-1); this.done.fill(0); this.frame = -1; this.l = 0; this.r = 0; this.pcmFreq = 0; }
+    /** f 枚目の状態を読む(続けて鳴っている声の位置はそのまま) */
+    setFrame(f) {
+      const snap = this.cap.snapshots[f];
+      this.frame = f;
+      if (!snap) { this.smp.fill(null); return; }
+      const F = SNAP.VOICE_FIELDS, pf = snap[SNAP.PCMFREQ];
+      this.pcmFreq = pf;
+      for (let i = 0; i < NUM_VOICES; i++) {
+        const o = i * F, sf = snap[o];
+        // 0x80 = 鳴らし始めの印がまだ処理されていない(音量などは前の音のまま)
+        const id = snap[o + SNAP.SAMPLE];
+        if (!pf || !(sf & 0xC7) || (sf & 0x80) || id < 0) { this.smp[i] = null; if (!(sf & 0xC7)) this.serial[i] = -1; continue; }
+        const ser = snap[o + SNAP.SERIAL];
+        if (ser !== this.serial[i]) { this.serial[i] = ser; this.pos[i] = 0; this.done[i] = 0; this.ids[i] = id; }
+        if (this.done[i]) { this.smp[i] = null; continue; }
+        this.smp[i] = this.cap.samples[this.ids[i]] || null;
+        this.step[i] = snap[o + SNAP.FREQ] / pf;
+        this.envR[i] = snap[o + SNAP.ENVR]; this.envL[i] = snap[o + SNAP.ENVL];
+      }
+    }
+    /**
+     * f 枚目の頭から鳴らし始められるよう、鳴っている声の位置を作る(シーク、途中からの切り替え)。
+     * 音符の頭の画面までさかのぼって、進んだぶんを足す
+     */
+    seek(f) {
+      this.reset();
+      const snaps = this.cap.snapshots, F = SNAP.VOICE_FIELDS;
+      const cur = snaps[f];
+      if (!cur) return;
+      const fps = Emu.GbaSound.FRAME_RATE;
+      for (let i = 0; i < NUM_VOICES; i++) {
+        const o = i * F;
+        if (!(cur[o] & 0xC7) || (cur[o] & 0x80) || cur[o + SNAP.SAMPLE] < 0) continue;
+        const ser = cur[o + SNAP.SERIAL];
+        let pos = 0, g = f - 1, id = cur[o + SNAP.SAMPLE];
+        for (; g >= 0 && f - g < 3600; g--) {
+          const sn = snaps[g];
+          if (!(sn[o] & 0xC7) || (sn[o] & 0x80) || sn[o + SNAP.SERIAL] !== ser) break;
+          pos += sn[o + SNAP.FREQ] / fps; // 画面 1 枚で進むサンプル数
+          id = sn[o + SNAP.SAMPLE];
+        }
+        const smp = this.cap.samples[id];
+        if (!smp) continue;
+        const n = smp.pcm.length;
+        this.serial[i] = ser; this.done[i] = 0;
+        this.ids[i] = id;
+        if (pos >= n) {
+          if (smp.looped) { const ll = n - smp.loopStart; pos = smp.loopStart + ((pos - smp.loopStart) % ll); }
+          else { this.done[i] = 1; continue; }
+        }
+        this.pos[i] = pos;
+      }
+    }
+    /** 混ぜる周波数の 1 刻み。結果は l / r(-128..127) */
+    tick() {
+      let l = 0, r = 0;
+      for (let i = 0; i < NUM_VOICES; i++) {
+        const smp = this.smp[i];
+        if (!smp) continue;
+        const pcm = smp.pcm, n = pcm.length;
+        let pos = this.pos[i];
+        if (pos >= n) {
+          if (smp.looped) { const ll = n - smp.loopStart; pos = smp.loopStart + ((pos - smp.loopStart) % ll); }
+          else { this.smp[i] = null; this.done[i] = 1; continue; }
+        }
+        const v = pcm[pos | 0] >> 8, g = this.gain[i];
+        if (g === 1) { l += (v * this.envL[i]) >> 8; r += (v * this.envR[i]) >> 8; }
+        else if (g > 0) { l += ((v * this.envL[i]) >> 8) * g; r += ((v * this.envR[i]) >> 8) * g; }
+        this.pos[i] = pos + this.step[i];
+      }
+      this.l = l > 127 ? 127 : l < -128 ? -128 : l;
+      this.r = r > 127 ? 127 : r < -128 ? -128 : r;
+    }
+  }
+  Mp2kMixer.DELAY = 505; // サンプル(約 0.82 枚)
+  Emu.Mp2kMixer = Mp2kMixer;
+
+  /**
    * 取り込んだ記録(frameLog / fifoLog)を、音源だけで鳴らし直す(CPU は動かさない)。
    * ストリームプレイヤー / WAV 書き出し / ヘッドレス検証で共有する。cap は Worker から育っていく途中の配列でもよい。
    *
    * 時間の持ち方は PsfReplay と同じ: pos = 曲のサンプル位置(実数)。step() は「pos までの書き込みを反映 →
    * その時点の FIFO の値を置く → 音源を 1 サンプル進める → pos += speed」。speed = 1 なら取り込み元とサンプル単位で一致する。
-   * ★speed ≠ 1 では PSG は音程が変わらないが、Direct Sound(PCM)は記録を速く / 遅く読むので音程も一緒に変わる
+   * ★Direct Sound(PCM)の鳴らし方は 2 通り(pcmMix):
+   *     false … 記録した FIFO の値をそのまま置く(取り込み元と一致。ただし speed ≠ 1 では音程も一緒に変わる)
+   *     true  … ドライバの声を自前で混ぜ直す(Mp2kMixer。声ごとの音量・ミュートが効き、speed ≠ 1 でも音程が変わらない。
+   *              残響が無いなど、記録そのままとは少し違う音になる)。標準ドライバの曲だけ
    */
   class GbaReplay {
     constructor(cap) {
@@ -319,10 +432,16 @@
       this.spf = Emu.GbaSound.SAMPLES_PER_FRAME;
       this.speed = 1;
       this.outL = 0; this.outR = 0;
+      this.mixer = new Mp2kMixer(cap);
+      this.pcmMix = false;
+      this._mixOn = false; this._mixPhase = 0;
       this.reset();
     }
+    /** 自前の混ぜ直しが使える曲か(標準ドライバが見つかっている) */
+    get canMix() { return !!(this.cap.mp2k && this.cap.mp2k.found); }
     reset() {
       this.sound.reset();
+      this._mixOn = false; this._mixPhase = 0;
       this.pos = 0;
       this.wFrame = 0;   // 書き込みを反映済みのフレーム
       this.wIdx = 0;     // frameLog[wFrame] の次の書き込み(2 個ずつ)
@@ -350,7 +469,26 @@
       const t = Math.floor(this.pos);
       this.applyUpTo(t);
       const f = Math.floor(t / spf), fifo = this.cap.fifoLog[f], o = (t - f * spf) * 2;
-      if (fifo) { sound.fifoCur[0] = fifo[o]; sound.fifoCur[1] = fifo[o + 1]; }
+      if (this.pcmMix && this.canMix) {
+        const mx = this.mixer;
+        // ドライバが混ぜた音は、バッファを通るぶん遅れて FIFO から出る。記録そのままの時と頭がそろうよう、同じだけ遅らせて読む
+        // (曲集 42 本で、自前の混ぜ直しと記録の相関が最大になるずれは 0.77〜0.89 枚ぶんだった)
+        const mf = Math.max(0, Math.floor((t - Mp2kMixer.DELAY) / spf));
+        if (!this._mixOn) { this._mixOn = true; this._mixPhase = 0; mx.seek(mf); mx.setFrame(mf); }
+        else if (mf !== mx.frame) { if (mf === mx.frame + 1) mx.setFrame(mf); else { mx.seek(mf); mx.setFrame(mf); } }
+        // 混ぜる周波数の刻みは実時間で進める(speed を掛けない = 速度を変えても音程はそのまま)
+        if (mx.pcmFreq) {
+          this._mixPhase += mx.pcmFreq / Emu.GBA_RATE;
+          while (this._mixPhase >= 1) { this._mixPhase -= 1; mx.tick(); }
+        } else { mx.l = 0; mx.r = 0; }
+        // ドライバは FIFO A を右、B を左に使う。片方しか出していない曲は、出している側へ合わせる
+        const cntH = sound.cntH;
+        sound.fifoCur[0] = (cntH & 0x0100) ? mx.r : mx.l;
+        sound.fifoCur[1] = (cntH & 0x2000) ? mx.l : mx.r;
+      } else {
+        this._mixOn = false;
+        if (fifo) { sound.fifoCur[0] = fifo[o]; sound.fifoCur[1] = fifo[o + 1]; }
+      }
       sound.avail = 0;
       sound.sample();
       this.outL = sound.outL[0]; this.outR = sound.outR[0];
@@ -370,6 +508,7 @@
         }
       }
       this.pos = frame * this.spf;
+      this._mixOn = false;
       this.wFrame = frame; this.wIdx = 0;
     }
   }

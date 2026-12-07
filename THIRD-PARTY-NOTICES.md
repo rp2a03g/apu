@@ -194,7 +194,7 @@ SNES DSP のガウス補間テーブルや OPLL の音色 ROM と同じく、チ
 
 ### CPU命令テスト
 
-`tools/headless/cpu-test.js` と `tools/*-test.html` は
+`tools/headless/cpu-test.js`、`tools/headless/arm7-sst.js`(ARM7TDMI)と `tools/*-test.html` は
 [SingleStepTests](https://github.com/SingleStepTests) のテストベクタを実行時に
 ダウンロードして使う。ベクタ自体はこのリポジトリには含まれない。
 

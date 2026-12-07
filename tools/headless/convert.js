@@ -34,7 +34,7 @@ function ctx() {
   return _loaded.MML;
 }
 
-const SONG_EXTS = ['nsf', 'nsfe', 'spc', 'kss', 'gbs', 'hes', 'vgm', 'vgz', 'psf', 'minipsf'];
+const SONG_EXTS = ['nsf', 'nsfe', 'spc', 'kss', 'gbs', 'hes', 'vgm', 'vgz', 'psf', 'minipsf', 'gsf', 'minigsf'];
 const ARCHIVE_EXTS = ['zip', '7z', 'rar', 'rsn'];
 
 function extOf(name) { return path.extname(name).toLowerCase().replace('.', ''); }
@@ -45,6 +45,7 @@ function detectFormat(name) {
   if (ext === 'nsf' || ext === 'nsfe') return 'nsf';
   if (ext === 'vgz') return 'vgm';
   if (ext === 'minipsf') return 'psf';
+  if (ext === 'minigsf') return 'gsf';
   if (SONG_EXTS.includes(ext)) return ext;
   throw new Error(`未知の拡張子: .${ext}`);
 }
@@ -113,6 +114,7 @@ async function probe(bytes, format) {
     gbs: () => MML.GBS.parseHeader(bytes),
     hes: () => MML.HES.parseHeader(bytes),
     vgm: () => MML.VGM.parseHeader(bytes),
+    gsf: () => { const p = MML.PSF.parse(bytes); return Object.assign({ title: p.tags.title || '', gameName: p.tags.game || '' }, { tags: p.tags }); },
     psf: () => { const p = MML.PSF.parse(bytes); return Object.assign({ title: p.tags.title || '', gameName: p.tags.game || '' }, { tags: p.tags }); },
   }[format]();
   const songs = header.totalSongs || header.songCount || header.numSongs || 1;
@@ -241,6 +243,9 @@ async function convertBytes(rawBytes, format, opt = {}) {
     // _lib は opt.resolveLib(expandInput が付ける)で解決。yield 無しで一気に回す
     const info = await MML.PSF.load(bytes, opt.resolveLib || null);
     r = await MML.PSF2MML.fromPsf(info, seconds, Object.assign({ bpm, cmd, yieldFn: async () => {} }, planOpts(opt)));
+  } else if (format === 'gsf') {
+    const info = await MML.GSF.load(bytes, opt.resolveLib || null);
+    r = await MML.GSF2MML.fromGsf(info, seconds, Object.assign({ bpm, cmd, yieldFn: async () => {} }, planOpts(opt)));
   } else {
     throw new Error(`未対応フォーマット: ${format}`);
   }

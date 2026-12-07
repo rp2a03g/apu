@@ -27,7 +27,7 @@ const { ROOT } = require('./load');
 // コーパスの既定値は持たない。--corpus か、環境変数 MML_CORPUS_ROOT(check-all.js と
 // 同じ変数。その下の nsf/ を見る)のどちらかで必ず指定する。
 const ENV_CORPUS = process.env.MML_CORPUS_ROOT ? process.env.MML_CORPUS_ROOT + '/nsf' : null;
-const SUPPORTED = /\.(nsfe?|spc|kss|gbs|hes|vgm|vgz|psf|minipsf|zip|7z)$/i;
+const SUPPORTED = /\.(nsfe?|spc|kss|gbs|hes|vgm|vgz|psf|minipsf|gsf|minigsf|zip|7z)$/i;
 
 function sha(s) { return crypto.createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 16); }
 

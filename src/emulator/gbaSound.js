@@ -193,7 +193,9 @@
           if (!m.ch4) { o = psg.ch4.output() * vol.ch4; if (nr51 & 0x80) pl += o; if (nr51 & 0x08) pr += o; }
         }
         const ratio = cntH & 3;
-        const k = (ratio === 0 ? 0.25 : ratio === 1 ? 0.5 : 1) / 6;
+        // PSG の 1 声は 100% で出力の幅の 1/4(10bit の ±0x80 = 山から谷まで 0x100。GBATEK)。声の値 0〜15 × 主音量 1〜8 は
+        // 最大 120 なので 2 倍する。FIFO は 100% で ±0x200(8bit × 4)
+        const k = (ratio === 0 ? 0.25 : ratio === 1 ? 0.5 : 1) * 2 / 6;
         l = pl * (((psg.nr50 >> 4) & 7) + 1) * k;
         r = pr * ((psg.nr50 & 7) + 1) * k;
         const a = this.fifoMute[0] ? 0 : this.fifoCur[0] * ((cntH & 0x04) ? 4 : 2) * this.fifoVol[0];

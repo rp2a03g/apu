@@ -61,7 +61,7 @@ function safeName(s) {
 function songList(spec, format, header, name) {
   const base = defaultSong(format, header);
   const n = header.totalSongs || header.songCount || header.numSongs || 1;
-  const single = ['spc', 'vgm', 'psf'].includes(format);
+  const single = ['spc', 'vgm', 'psf', 'gsf'].includes(format);
   if (!spec) return [base];
   if (spec === 'all') {
     if (single) return [base];
