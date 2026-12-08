@@ -356,6 +356,31 @@ $bundles = @(
             'src\audio\roll-builders.js',
             'src\audio\capture-worker-multi-impl.js'
         )
+    },
+    @{
+        # USF (NINTENDO64). Rides the same 'psx' rows; voices come from the audio command list (n64Alist.js).
+        Key = 'usfCapture'
+        Out = 'src\audio\usf-capture-worker.js'
+        Files = @(
+            'src\emulator\capture.js',
+            'src\usf\usfHeader.js',
+            'src\emulator\cpuR4300.js',
+            'src\emulator\n64Rsp.js',
+            'src\emulator\n64Bus.js',
+            'src\emulator\n64Alist.js',
+            'src\emulator\psfPlayer.js',
+            'src\emulator\usfCapture.js',
+            'src\emulator\expansion\ym2610.js',
+            'src\emulator\expansion\multipcm.js',
+            'src\emulator\psxSampleBank.js',
+            'src\ui\keyboard.js',
+            'src\convert\options.js',
+            'src\convert\pitch.js',
+            'src\convert\retrigger.js',
+            'src\convert\toneKey.js',
+            'src\audio\roll-builders.js',
+            'src\audio\capture-worker-multi-impl.js'
+        )
     }
 )
 

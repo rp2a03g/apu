@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-12-08 05:00:58
+ * Built by tools/build-capture-workers.ps1 at 2026-12-08 14:17:45
  *
  * regsOnly capture worker bundle (gsfCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.gsfCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.gsfCaptureBuiltAt = '2026-12-08 05:00:58';
+  MML.WorkerBundles.gsfCaptureBuiltAt = '2026-12-08 14:17:45';
   MML.WorkerBundles.gsfCapture = function () {
 /*
  * 再生ログ一括キャプチャ（プリレンダー）
@@ -4560,7 +4560,7 @@
  *   曲集 52 本のうち 42 本がこのドライバだった(2026-12 実測。残りは任天堂内製など別のドライバ)。
  *
  * 構造体の配置(曲集の実測で確かめた項目だけを使う):
- *   SoundInfo     +0x06 maxChans  +0x07 masterVolume  +0x14 pcmFreq(混ぜる周波数 Hz)  +0x50 chans[12](各 0x40)
+ *   SoundInfo     +0x05 reverb  +0x06 maxChans  +0x07 masterVolume  +0x0B pcmDmaPeriod  +0x14 pcmFreq(混ぜる周波数 Hz)  +0x50 chans[12](各 0x40)
  *   SoundChannel  +0x00 statusFlags(0x80 開始待ち / 0x40 止める(リリース中) / 0x10 ループするサンプル / 0x04 余韻(疑似エコー)/
  *                                    下位 2bit = 3 アタック 2 ディケイ 1 サステイン 0 リリース。0xC7 のどれかが立っていれば動作中)
  *                 +0x01 type(0x08 = 音程を変えない / 0x20 = 圧縮サンプル)  +0x02 rightVolume  +0x03 leftVolume
@@ -4777,7 +4777,8 @@
       if (base) {
         const maxCh = Math.min(NUM_VOICES, Math.max(1, bus.read8(base + 6)));
         const pcmFreq = bus.read32(base + 0x14);
-        a[SNAP.MASTER] = bus.read8(base + 7); a[SNAP.PCMFREQ] = pcmFreq; a[SNAP.MAXCH] = maxCh;
+        // MASTER: 下位 8bit = 主音量、次の 8bit = 残響の強さ(SoundInfo +0x05)、その次 = 混ぜた音を何枚ぶん持っているか(+0x0B)
+        a[SNAP.MASTER] = bus.read8(base + 7) | (bus.read8(base + 5) << 8) | (bus.read8(base + 0x0B) << 16); a[SNAP.PCMFREQ] = pcmFreq; a[SNAP.MAXCH] = maxCh;
         for (let i = 0; i < maxCh; i++) {
           const c = chans + i * CHAN_SIZE, o = i * F;
           const sf = bus.read8(c), type = bus.read8(c + 1);
@@ -4861,11 +4862,13 @@
    *   位置 += frequency / pcmFreq、 出力 += (サンプル(8bit) × envelopeVolumeRight/Left) >> 8
    * を足して 8bit に収める。補間はしない(ドライバもしない)。
    * ★ドライバとの違い(分かっているもの):
-   *   - 残響(SoundInfo の reverb)は作らない
+   * 残響もドライバと同じ: 混ぜた音を pcmDmaPeriod 枚ぶん輪にして持ち、輪 1 周前と、それより 1 枚ぶん新しい所の左右を足して
+   *   × reverb >> 9 したものを、声を足す前の左右両方へ置く(= 左右が混ざった残響が、輪の長さで繰り返し返ってくる)
    *   - 声の状態は画面 1 枚ごとの読み取りなので、鳴り始めと音量の変化がドライバより最大 1 枚ぶん遅れる
    *   - 鳴っている途中でサンプルを差し替える声は追わない(鳴り始めのサンプルのまま)
    *   - ゲームが独自に手を入れたドライバ(補間つきなど)は、そのぶん違う音になる
-   *   ★確かめ方: 記録した FIFO の値との相関。曲集 42 本で 0.81〜0.998(中央 0.96)、大きさの比は 0.89〜1.09(2026-12)
+   *   ★確かめ方: 記録した FIFO の値との相関(tools/headless/gsf-mix-check.js)。曲集 42 本で 0.84〜0.998(中央 0.96)、大きさの比は 0.98〜1.09(2026-12)。
+   *     0.84〜0.86 の 3 本は原因が分かっていない(ループの折り返し方、途中のサンプル差し替え、短い音の多さは違った)
    *   - 標準ドライバでない曲では声が読めないので、何も鳴らない(GbaReplay が切り替えない)
    */
   class Mp2kMixer {
@@ -4882,8 +4885,14 @@
       this.pcmFreq = 0;
       this.frame = -1;
       this.l = 0; this.r = 0;
+      // 残響の輪(混ぜた後の 8bit)
+      this.reverb = 0; this.spv = 0; this.ringLen = 0; this.ringPos = 0;
+      this.ringL = new Int8Array(0); this.ringR = new Int8Array(0);
     }
-    reset() { this.smp.fill(null); this.serial.fill(-1); this.done.fill(0); this.frame = -1; this.l = 0; this.r = 0; this.pcmFreq = 0; }
+    reset() {
+      this.smp.fill(null); this.serial.fill(-1); this.done.fill(0); this.frame = -1; this.l = 0; this.r = 0; this.pcmFreq = 0;
+      this.ringL.fill(0); this.ringR.fill(0); this.ringPos = 0;
+    }
     /** f 枚目の状態を読む(続けて鳴っている声の位置はそのまま) */
     setFrame(f) {
       const snap = this.cap.snapshots[f];
@@ -4891,6 +4900,13 @@
       if (!snap) { this.smp.fill(null); return; }
       const F = SNAP.VOICE_FIELDS, pf = snap[SNAP.PCMFREQ];
       this.pcmFreq = pf;
+      const ms = snap[SNAP.MASTER];
+      this.reverb = (ms >> 8) & 0x7F;
+      const spv = Math.round(pf / Emu.GbaSound.FRAME_RATE), len = spv * ((ms >> 16) & 0xFF);
+      if (len !== this.ringLen || spv !== this.spv) {
+        this.spv = spv; this.ringLen = len; this.ringPos = 0;
+        this.ringL = new Int8Array(len); this.ringR = new Int8Array(len);
+      }
       for (let i = 0; i < NUM_VOICES; i++) {
         const o = i * F, sf = snap[o];
         // 0x80 = 鳴らし始めの印がまだ処理されていない(音量などは前の音のまま)
@@ -4940,6 +4956,11 @@
     /** 混ぜる周波数の 1 刻み。結果は l / r(-128..127) */
     tick() {
       let l = 0, r = 0;
+      const n2 = this.ringLen, w = this.ringPos;
+      if (n2 && this.reverb) {
+        let q = w + this.spv; if (q >= n2) q -= n2;
+        l = r = ((this.ringL[w] + this.ringR[w] + this.ringL[q] + this.ringR[q]) * this.reverb) >> 9;
+      }
       for (let i = 0; i < NUM_VOICES; i++) {
         const smp = this.smp[i];
         if (!smp) continue;
@@ -4956,6 +4977,7 @@
       }
       this.l = l > 127 ? 127 : l < -128 ? -128 : l;
       this.r = r > 127 ? 127 : r < -128 ? -128 : r;
+      if (n2) { this.ringL[w] = this.l; this.ringR[w] = this.r; this.ringPos = w + 1 >= n2 ? 0 : w + 1; }
     }
   }
   Mp2kMixer.DELAY = 505; // サンプル(約 0.82 枚)
@@ -5025,7 +5047,7 @@
         else if (mf !== mx.frame) { if (mf === mx.frame + 1) mx.setFrame(mf); else { mx.seek(mf); mx.setFrame(mf); } }
         // 混ぜる周波数の刻みは実時間で進める(speed を掛けない = 速度を変えても音程はそのまま)
         if (mx.pcmFreq) {
-          this._mixPhase += mx.pcmFreq / Emu.GBA_RATE;
+          this._mixPhase += mx.spv / spf; // 画面 1 枚にちょうど spv 刻み(pcmFreq は名目の値で、実際の刻みとわずかにずれる)
           while (this._mixPhase >= 1) { this._mixPhase -= 1; mx.tick(); }
         } else { mx.l = 0; mx.r = 0; }
         // ドライバは FIFO A を右、B を左に使う。片方しか出していない曲は、出している側へ合わせる
@@ -5747,7 +5769,8 @@
     // VGM のプール式チップはドライバが見えないので、代わりに「音色」(音色×声部のレーン。Emu.PoolToneVoicer)を先頭に足す
     // ★PX の行には GSF(GBA)の声も載る(main.js が UI.setPsxRowKind('gsf') で切り替える。src/emulator/gbaMp2k.js)。
     //   その時は見出しと、声そのまま表示の行名(PCM の声 12 本 + PSG 4 声)が変わる
-    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
+    //   USF(N64)も同じ行('usf')。声はまだ読んでいないので見出しだけ変わる
+    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : psxRowKind === 'usf' ? 'NINTENDO64 (RSP)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
       name: (id) => { const n = +id.slice(2) - 1; return (psxRowKind === 'gsf' && GBA_ROW_NAMES[n]) || 'V' + n; }, pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
     { header: 'QSound (DL-1425 , Capcom CPS2)', prefix: 'QS', name: (id) => 'PCM' + id.slice(2), pool: 'qsound', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'CPS3 (Capcom CP System III)', prefix: 'C3', name: (id) => 'PCM' + id.slice(2), pool: 'cps3', poolModes: ['tone', 'logical', 'phys'] },
@@ -14419,7 +14442,7 @@
   }
 
   UI.KeyboardDisplay = KeyboardDisplay;
-  UI.setPsxRowKind = (kind) => { psxRowKind = kind === 'gsf' ? 'gsf' : 'psf'; };
+  UI.setPsxRowKind = (kind) => { psxRowKind = (kind === 'gsf' || kind === 'usf') ? kind : 'psf'; };
   UI.PIANO_KEY_LEN = PIANO_KEY_LEN; // 動画書き出し(src/video/videoExport.js)の鍵盤の厚み
   UI.buildRollTracksFromRegSnapshots = buildRollTracksFromRegSnapshotsPure; // roll-builders.js(Worker)用
   UI.NoteTimelineBuilder = NoteTimelineBuilder; // ライブ表示(追記)の検証(tools/headless/live-roll-test.js)用
@@ -17277,6 +17300,7 @@
     for (let i = out.length; i < n; i++) {
       if (!cap.snapshots[i]) break; // Worker の鏡像は穴が空かない想定だが、念のため途中で止める
       // GSF(GBA)の取り込み(cap.kind === 'gsf'。src/emulator/gbaMp2k.js)も同じ枠に載る
+      // USF(N64。cap.kind === 'usf'。src/emulator/usfCapture.js)は PS1 と同じ並びの表を作るので、snapshotPsx がそのまま読む
       out.push(cap.kind === 'gsf' ? Emu.snapshotMp2k(cap.snapshots[i], state.bank, cap.waves) : Emu.snapshotPsx(cap.snapshots[i], state.bank));
     }
     return state.data;
@@ -17443,7 +17467,7 @@
         info: {}
       }) };
     }
-    if (format === 'psf' || format === 'gsf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
+    if (format === 'psf' || format === 'gsf' || format === 'usf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
       const state = {};
       return { build: (data, done) => ({ timeline: RollBuild.psf(data, done, params, state), info: {} }) };
     }
@@ -17653,9 +17677,11 @@
   // 代わりに fifoLog(フレームごと)と waves(件数)がある(src/emulator/gbaMp2k.js captureGsfSongAsync)
   async function _runPsf(msg) {
     const gsf = msg.format === 'gsf';
-    const sendRoll = makeRollSender(gsf ? 'gsf' : 'psf', msg);
+    // USF(N64。msg.format === 'usf')は ramLog も fifoLog も無く、画面 1 枚ぶんずつの PCM(pcmLog)を送る(src/emulator/usfCapture.js)
+    const usf = msg.format === 'usf';
+    const sendRoll = makeRollSender(usf ? 'usf' : gsf ? 'gsf' : 'psf', msg);
     let sentWaves = 0;
-    let sentFrames = 0, sentRam = 0, sentSamples = 0;
+    let sentFrames = 0, sentRam = 0, sentSamples = 0, sentSnaps = 0;
     let metaSent = false;
     const onProgress = (done, total, cap) => {
       const n = cap.frameLog.length;
@@ -17664,7 +17690,7 @@
         frameStart: sentFrames,
         frameLog: cap.frameLog.slice(sentFrames, n),
         snapshots: cap.snapshots.slice(sentFrames, n),
-        ramStart: sentRam, ramLog: gsf ? [] : cap.ramLog.slice(sentRam),
+        ramStart: sentRam, ramLog: (gsf || usf) ? [] : cap.ramLog.slice(sentRam),
         sampleStart: sentSamples, samples: cap.samples.slice(sentSamples),
       };
       if (gsf) {
@@ -17672,8 +17698,20 @@
         chunk.waveStart = sentWaves; chunk.waves = cap.waves.slice(sentWaves); sentWaves = cap.waves.length;
         chunk.mp2k = cap.mp2k;
       }
-      sentFrames = n; sentRam = gsf ? 0 : cap.ramLog.length; sentSamples = cap.samples.length;
-      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; if (gsf) { chunk.meta.kind = 'gsf'; chunk.meta.sampleRate = cap.sampleRate; } }
+      if (usf) {
+        // USF は声の表が PCM より遅れて確定する(usfCapture.js の LOOKAHEAD)。枚数が合わないので別の番号で送る
+        chunk.pcmLog = cap.pcmLog.slice(sentFrames, n);
+        chunk.snapshots = [];
+        chunk.snapStart = sentSnaps; chunk.snaps = cap.snapshots.slice(sentSnaps); sentSnaps = cap.snapshots.length;
+        // 送った後で伸びたサンプルは丸ごと送り直す(usfCapture.js の grow)
+        if (cap.grown && cap.grown.size) {
+          chunk.regrown = [];
+          for (const id of cap.grown) if (id < sentSamples) chunk.regrown.push({ id, sample: cap.samples[id] });
+          cap.grown.clear();
+        }
+      }
+      sentFrames = n; sentRam = (gsf || usf) ? 0 : cap.ramLog.length; sentSamples = cap.samples.length;
+      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; if (gsf || usf) { chunk.meta.kind = cap.kind; chunk.meta.sampleRate = cap.sampleRate; } }
       global.postMessage(chunk);
       if (sendRoll) sendRoll(cap, n, total);
     };
@@ -17683,7 +17721,7 @@
       yieldFn: macroYield,
       sliceBudgetMs: WORKER_SLICE_MS
     });
-    const cap = await (gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync)(msg.info, opt, onProgress);
+    const cap = await (usf ? Emu.captureUsfSongAsync : gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync)(msg.info, opt, onProgress);
     global.postMessage({ type: 'done', cancelled, bios: cap.bios, status: cap.status, mp2k: cap.mp2k });
   }
 
@@ -17703,8 +17741,8 @@
       return;
     }
 
-    if (msg.format === 'psf' || msg.format === 'gsf') {
-      if (typeof (msg.format === 'gsf' ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync) !== 'function') {
+    if (msg.format === 'psf' || msg.format === 'gsf' || msg.format === 'usf') {
+      if (typeof (msg.format === 'usf' ? Emu.captureUsfSongAsync : msg.format === 'gsf' ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync) !== 'function') {
         global.postMessage({ type: 'error', message: 'unsupported format in this bundle: ' + msg.format });
         return;
       }

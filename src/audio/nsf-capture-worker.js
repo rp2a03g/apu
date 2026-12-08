@@ -1,6 +1,6 @@
 ﻿/*
  * GENERATED FILE - DO NOT EDIT BY HAND.
- * Built by tools/build-capture-workers.ps1 at 2026-12-08 05:00:58
+ * Built by tools/build-capture-workers.ps1 at 2026-12-08 14:17:45
  *
  * regsOnly capture worker bundle (nsfCapture). Loaded on the main thread as a plain
  * script, but the emulator code inside MML.WorkerBundles.nsfCapture is never
@@ -9,7 +9,7 @@
 (function (global) {
   var MML = global.MML = global.MML || {};
   MML.WorkerBundles = MML.WorkerBundles || {};
-  MML.WorkerBundles.nsfCaptureBuiltAt = '2026-12-08 05:00:58';
+  MML.WorkerBundles.nsfCaptureBuiltAt = '2026-12-08 14:17:45';
   MML.WorkerBundles.nsfCapture = function () {
 /*
  * NSF (Nintendo Sound Format) 1.x 128バイトヘッダ生成 / NSFe(チャンク形式)の解析
@@ -5657,7 +5657,8 @@
     // VGM のプール式チップはドライバが見えないので、代わりに「音色」(音色×声部のレーン。Emu.PoolToneVoicer)を先頭に足す
     // ★PX の行には GSF(GBA)の声も載る(main.js が UI.setPsxRowKind('gsf') で切り替える。src/emulator/gbaMp2k.js)。
     //   その時は見出しと、声そのまま表示の行名(PCM の声 12 本 + PSG 4 声)が変わる
-    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
+    //   USF(N64)も同じ行('usf')。声はまだ読んでいないので見出しだけ変わる
+    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : psxRowKind === 'usf' ? 'NINTENDO64 (RSP)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
       name: (id) => { const n = +id.slice(2) - 1; return (psxRowKind === 'gsf' && GBA_ROW_NAMES[n]) || 'V' + n; }, pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
     { header: 'QSound (DL-1425 , Capcom CPS2)', prefix: 'QS', name: (id) => 'PCM' + id.slice(2), pool: 'qsound', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'CPS3 (Capcom CP System III)', prefix: 'C3', name: (id) => 'PCM' + id.slice(2), pool: 'cps3', poolModes: ['tone', 'logical', 'phys'] },
@@ -14329,7 +14330,7 @@
   }
 
   UI.KeyboardDisplay = KeyboardDisplay;
-  UI.setPsxRowKind = (kind) => { psxRowKind = kind === 'gsf' ? 'gsf' : 'psf'; };
+  UI.setPsxRowKind = (kind) => { psxRowKind = (kind === 'gsf' || kind === 'usf') ? kind : 'psf'; };
   UI.PIANO_KEY_LEN = PIANO_KEY_LEN; // 動画書き出し(src/video/videoExport.js)の鍵盤の厚み
   UI.buildRollTracksFromRegSnapshots = buildRollTracksFromRegSnapshotsPure; // roll-builders.js(Worker)用
   UI.NoteTimelineBuilder = NoteTimelineBuilder; // ライブ表示(追記)の検証(tools/headless/live-roll-test.js)用
@@ -15041,6 +15042,7 @@
     for (let i = out.length; i < n; i++) {
       if (!cap.snapshots[i]) break; // Worker の鏡像は穴が空かない想定だが、念のため途中で止める
       // GSF(GBA)の取り込み(cap.kind === 'gsf'。src/emulator/gbaMp2k.js)も同じ枠に載る
+      // USF(N64。cap.kind === 'usf'。src/emulator/usfCapture.js)は PS1 と同じ並びの表を作るので、snapshotPsx がそのまま読む
       out.push(cap.kind === 'gsf' ? Emu.snapshotMp2k(cap.snapshots[i], state.bank, cap.waves) : Emu.snapshotPsx(cap.snapshots[i], state.bank));
     }
     return state.data;
@@ -15207,7 +15209,7 @@
         info: {}
       }) };
     }
-    if (format === 'psf' || format === 'gsf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
+    if (format === 'psf' || format === 'gsf' || format === 'usf') { // GSF(GBA)の取り込みも同じ形(cap.kind === 'gsf')
       const state = {};
       return { build: (data, done) => ({ timeline: RollBuild.psf(data, done, params, state), info: {} }) };
     }

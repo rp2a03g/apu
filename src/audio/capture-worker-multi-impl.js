@@ -196,9 +196,11 @@
   // 代わりに fifoLog(フレームごと)と waves(件数)がある(src/emulator/gbaMp2k.js captureGsfSongAsync)
   async function _runPsf(msg) {
     const gsf = msg.format === 'gsf';
-    const sendRoll = makeRollSender(gsf ? 'gsf' : 'psf', msg);
+    // USF(N64。msg.format === 'usf')は ramLog も fifoLog も無く、画面 1 枚ぶんずつの PCM(pcmLog)を送る(src/emulator/usfCapture.js)
+    const usf = msg.format === 'usf';
+    const sendRoll = makeRollSender(usf ? 'usf' : gsf ? 'gsf' : 'psf', msg);
     let sentWaves = 0;
-    let sentFrames = 0, sentRam = 0, sentSamples = 0;
+    let sentFrames = 0, sentRam = 0, sentSamples = 0, sentSnaps = 0;
     let metaSent = false;
     const onProgress = (done, total, cap) => {
       const n = cap.frameLog.length;
@@ -207,7 +209,7 @@
         frameStart: sentFrames,
         frameLog: cap.frameLog.slice(sentFrames, n),
         snapshots: cap.snapshots.slice(sentFrames, n),
-        ramStart: sentRam, ramLog: gsf ? [] : cap.ramLog.slice(sentRam),
+        ramStart: sentRam, ramLog: (gsf || usf) ? [] : cap.ramLog.slice(sentRam),
         sampleStart: sentSamples, samples: cap.samples.slice(sentSamples),
       };
       if (gsf) {
@@ -215,8 +217,20 @@
         chunk.waveStart = sentWaves; chunk.waves = cap.waves.slice(sentWaves); sentWaves = cap.waves.length;
         chunk.mp2k = cap.mp2k;
       }
-      sentFrames = n; sentRam = gsf ? 0 : cap.ramLog.length; sentSamples = cap.samples.length;
-      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; if (gsf) { chunk.meta.kind = 'gsf'; chunk.meta.sampleRate = cap.sampleRate; } }
+      if (usf) {
+        // USF は声の表が PCM より遅れて確定する(usfCapture.js の LOOKAHEAD)。枚数が合わないので別の番号で送る
+        chunk.pcmLog = cap.pcmLog.slice(sentFrames, n);
+        chunk.snapshots = [];
+        chunk.snapStart = sentSnaps; chunk.snaps = cap.snapshots.slice(sentSnaps); sentSnaps = cap.snapshots.length;
+        // 送った後で伸びたサンプルは丸ごと送り直す(usfCapture.js の grow)
+        if (cap.grown && cap.grown.size) {
+          chunk.regrown = [];
+          for (const id of cap.grown) if (id < sentSamples) chunk.regrown.push({ id, sample: cap.samples[id] });
+          cap.grown.clear();
+        }
+      }
+      sentFrames = n; sentRam = (gsf || usf) ? 0 : cap.ramLog.length; sentSamples = cap.samples.length;
+      if (!metaSent) { metaSent = true; chunk.meta = { frameRate: cap.frameRate, samplesPerFrame: cap.samplesPerFrame, totalFrames: cap.totalFrames }; if (gsf || usf) { chunk.meta.kind = cap.kind; chunk.meta.sampleRate = cap.sampleRate; } }
       global.postMessage(chunk);
       if (sendRoll) sendRoll(cap, n, total);
     };
@@ -226,7 +240,7 @@
       yieldFn: macroYield,
       sliceBudgetMs: WORKER_SLICE_MS
     });
-    const cap = await (gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync)(msg.info, opt, onProgress);
+    const cap = await (usf ? Emu.captureUsfSongAsync : gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync)(msg.info, opt, onProgress);
     global.postMessage({ type: 'done', cancelled, bios: cap.bios, status: cap.status, mp2k: cap.mp2k });
   }
 
@@ -246,8 +260,8 @@
       return;
     }
 
-    if (msg.format === 'psf' || msg.format === 'gsf') {
-      if (typeof (msg.format === 'gsf' ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync) !== 'function') {
+    if (msg.format === 'psf' || msg.format === 'gsf' || msg.format === 'usf') {
+      if (typeof (msg.format === 'usf' ? Emu.captureUsfSongAsync : msg.format === 'gsf' ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync) !== 'function') {
         global.postMessage({ type: 'error', message: 'unsupported format in this bundle: ' + msg.format });
         return;
       }

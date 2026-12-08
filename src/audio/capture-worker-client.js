@@ -672,12 +672,17 @@
   // GSF(GBA)も同じ手順(kind = 'gsf'。バンドルは gsfCapture、取り込みは Emu.captureGsfSongAsync)
   Emu.capturePsfSongWorkerAsync = function (info, opt = {}, onProgress = null) { return _captureCpuPoolWorker('psf', info, opt, onProgress); };
   Emu.captureGsfSongWorkerAsync = function (info, opt = {}, onProgress = null) { return _captureCpuPoolWorker('gsf', info, opt, onProgress); };
+  // USF(N64)も同じ手順(kind = 'usf'。バンドルは usfCapture、取り込みは Emu.captureUsfSongAsync)
+  Emu.captureUsfSongWorkerAsync = function (info, opt = {}, onProgress = null) { return _captureCpuPoolWorker('usf', info, opt, onProgress); };
   function _captureCpuPoolWorker(kind, info, opt, onProgress) {
-    const gsf = kind === 'gsf';
-    const captureLocal = gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync;
-    const bundleKey = gsf ? 'gsfCapture' : 'psfCapture';
+    const gsf = kind === 'gsf', usf = kind === 'usf';
+    const captureLocal = usf ? Emu.captureUsfSongAsync : gsf ? Emu.captureGsfSongAsync : Emu.capturePsfSongAsync;
+    const bundleKey = usf ? 'usfCapture' : gsf ? 'gsfCapture' : 'psfCapture';
     if (!opt.regsOnly) return captureLocal(info, opt, onProgress);
-    const probes = () => (gsf ? [
+    const probes = () => (usf ? [
+      Emu.CPUR4300, Emu.N64Rsp, Emu.N64Bus, Emu.UsfPlayer, Emu.N64AlistReader, Emu.captureUsfSongAsync,
+      Emu.PsxSampleBank, Emu.snapshotPsx, Emu.PsfPlayer,
+    ] : gsf ? [
       Emu.CPUArm7, Emu.GbaSound, Emu.GbaBus, Emu.GsfPlayer, Emu.APUGb,
       Emu.captureGsfSongAsync, Emu.snapshotMp2k, Emu.PsxSampleBank,
     ] : [
@@ -713,6 +718,7 @@
         frameLog: [], ramLog: [], snapshots: [], samples: [],
         frameRate: 60, samplesPerFrame: 735, totalFrames: 0, bios: null,
       };
+      if (usf) Object.assign(mirror, { kind: 'usf', pcmLog: [], status: null });
       if (gsf) Object.assign(mirror, { kind: 'gsf', fifoLog: [], waves: [], tracks: [], mp2k: { found: false, base: 0, firstFrame: -1 }, status: null });
       let settled = false;
       let sawProgress = false;
@@ -745,13 +751,17 @@
           if (m.meta) Object.assign(mirror, m.meta);
           for (let i = 0; i < m.frameLog.length; i++) {
             mirror.frameLog[m.frameStart + i] = m.frameLog[i];
-            mirror.snapshots[m.frameStart + i] = m.snapshots[i];
+            if (!m.snaps) mirror.snapshots[m.frameStart + i] = m.snapshots[i];
             if (m.fifoLog) mirror.fifoLog[m.frameStart + i] = m.fifoLog[i];
+            if (m.pcmLog) mirror.pcmLog[m.frameStart + i] = m.pcmLog[i];
           }
+          if (m.snaps) for (let i = 0; i < m.snaps.length; i++) mirror.snapshots[m.snapStart + i] = m.snaps[i];
           if (m.waves) for (let i = 0; i < m.waves.length; i++) mirror.waves[m.waveStart + i] = m.waves[i];
           if (m.mp2k) mirror.mp2k = m.mp2k;
           for (let i = 0; i < m.ramLog.length; i++) mirror.ramLog[m.ramStart + i] = m.ramLog[i];
           for (let i = 0; i < m.samples.length; i++) mirror.samples[m.sampleStart + i] = m.samples[i];
+          // 伸びたサンプル: 同じ物を指している所(音色一覧など)にも届くよう、入れ物はそのままで中身を差し替える
+          if (m.regrown) for (const g of m.regrown) { const s = mirror.samples[g.id]; if (s) Object.assign(s, g.sample); else mirror.samples[g.id] = g.sample; }
           if (opt.shouldCancel && opt.shouldCancel()) { finish(); return; }
           if (onProgress) onProgress(m.done, m.total, mirror);
           if (rescueRoll) rescueRoll(mirror.frameLog.length, m.total, mirror);
@@ -766,6 +776,7 @@
         } else if (m.type === 'done') {
           mirror.bios = m.bios || null;
           if (gsf) { mirror.status = m.status || null; if (m.mp2k) mirror.mp2k = m.mp2k; }
+          if (usf) mirror.status = m.status || null;
           finish();
         } else if (m.type === 'error') {
           failover(m.message);

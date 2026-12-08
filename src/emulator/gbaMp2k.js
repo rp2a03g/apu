@@ -13,7 +13,7 @@
  *   曲集 52 本のうち 42 本がこのドライバだった(2026-12 実測。残りは任天堂内製など別のドライバ)。
  *
  * 構造体の配置(曲集の実測で確かめた項目だけを使う):
- *   SoundInfo     +0x06 maxChans  +0x07 masterVolume  +0x14 pcmFreq(混ぜる周波数 Hz)  +0x50 chans[12](各 0x40)
+ *   SoundInfo     +0x05 reverb  +0x06 maxChans  +0x07 masterVolume  +0x0B pcmDmaPeriod  +0x14 pcmFreq(混ぜる周波数 Hz)  +0x50 chans[12](各 0x40)
  *   SoundChannel  +0x00 statusFlags(0x80 開始待ち / 0x40 止める(リリース中) / 0x10 ループするサンプル / 0x04 余韻(疑似エコー)/
  *                                    下位 2bit = 3 アタック 2 ディケイ 1 サステイン 0 リリース。0xC7 のどれかが立っていれば動作中)
  *                 +0x01 type(0x08 = 音程を変えない / 0x20 = 圧縮サンプル)  +0x02 rightVolume  +0x03 leftVolume
@@ -230,7 +230,8 @@
       if (base) {
         const maxCh = Math.min(NUM_VOICES, Math.max(1, bus.read8(base + 6)));
         const pcmFreq = bus.read32(base + 0x14);
-        a[SNAP.MASTER] = bus.read8(base + 7); a[SNAP.PCMFREQ] = pcmFreq; a[SNAP.MAXCH] = maxCh;
+        // MASTER: 下位 8bit = 主音量、次の 8bit = 残響の強さ(SoundInfo +0x05)、その次 = 混ぜた音を何枚ぶん持っているか(+0x0B)
+        a[SNAP.MASTER] = bus.read8(base + 7) | (bus.read8(base + 5) << 8) | (bus.read8(base + 0x0B) << 16); a[SNAP.PCMFREQ] = pcmFreq; a[SNAP.MAXCH] = maxCh;
         for (let i = 0; i < maxCh; i++) {
           const c = chans + i * CHAN_SIZE, o = i * F;
           const sf = bus.read8(c), type = bus.read8(c + 1);
@@ -314,11 +315,13 @@
    *   位置 += frequency / pcmFreq、 出力 += (サンプル(8bit) × envelopeVolumeRight/Left) >> 8
    * を足して 8bit に収める。補間はしない(ドライバもしない)。
    * ★ドライバとの違い(分かっているもの):
-   *   - 残響(SoundInfo の reverb)は作らない
+   * 残響もドライバと同じ: 混ぜた音を pcmDmaPeriod 枚ぶん輪にして持ち、輪 1 周前と、それより 1 枚ぶん新しい所の左右を足して
+   *   × reverb >> 9 したものを、声を足す前の左右両方へ置く(= 左右が混ざった残響が、輪の長さで繰り返し返ってくる)
    *   - 声の状態は画面 1 枚ごとの読み取りなので、鳴り始めと音量の変化がドライバより最大 1 枚ぶん遅れる
    *   - 鳴っている途中でサンプルを差し替える声は追わない(鳴り始めのサンプルのまま)
    *   - ゲームが独自に手を入れたドライバ(補間つきなど)は、そのぶん違う音になる
-   *   ★確かめ方: 記録した FIFO の値との相関。曲集 42 本で 0.81〜0.998(中央 0.96)、大きさの比は 0.89〜1.09(2026-12)
+   *   ★確かめ方: 記録した FIFO の値との相関(tools/headless/gsf-mix-check.js)。曲集 42 本で 0.84〜0.998(中央 0.96)、大きさの比は 0.98〜1.09(2026-12)。
+   *     0.84〜0.86 の 3 本は原因が分かっていない(ループの折り返し方、途中のサンプル差し替え、短い音の多さは違った)
    *   - 標準ドライバでない曲では声が読めないので、何も鳴らない(GbaReplay が切り替えない)
    */
   class Mp2kMixer {
@@ -335,8 +338,14 @@
       this.pcmFreq = 0;
       this.frame = -1;
       this.l = 0; this.r = 0;
+      // 残響の輪(混ぜた後の 8bit)
+      this.reverb = 0; this.spv = 0; this.ringLen = 0; this.ringPos = 0;
+      this.ringL = new Int8Array(0); this.ringR = new Int8Array(0);
     }
-    reset() { this.smp.fill(null); this.serial.fill(-1); this.done.fill(0); this.frame = -1; this.l = 0; this.r = 0; this.pcmFreq = 0; }
+    reset() {
+      this.smp.fill(null); this.serial.fill(-1); this.done.fill(0); this.frame = -1; this.l = 0; this.r = 0; this.pcmFreq = 0;
+      this.ringL.fill(0); this.ringR.fill(0); this.ringPos = 0;
+    }
     /** f 枚目の状態を読む(続けて鳴っている声の位置はそのまま) */
     setFrame(f) {
       const snap = this.cap.snapshots[f];
@@ -344,6 +353,13 @@
       if (!snap) { this.smp.fill(null); return; }
       const F = SNAP.VOICE_FIELDS, pf = snap[SNAP.PCMFREQ];
       this.pcmFreq = pf;
+      const ms = snap[SNAP.MASTER];
+      this.reverb = (ms >> 8) & 0x7F;
+      const spv = Math.round(pf / Emu.GbaSound.FRAME_RATE), len = spv * ((ms >> 16) & 0xFF);
+      if (len !== this.ringLen || spv !== this.spv) {
+        this.spv = spv; this.ringLen = len; this.ringPos = 0;
+        this.ringL = new Int8Array(len); this.ringR = new Int8Array(len);
+      }
       for (let i = 0; i < NUM_VOICES; i++) {
         const o = i * F, sf = snap[o];
         // 0x80 = 鳴らし始めの印がまだ処理されていない(音量などは前の音のまま)
@@ -393,6 +409,11 @@
     /** 混ぜる周波数の 1 刻み。結果は l / r(-128..127) */
     tick() {
       let l = 0, r = 0;
+      const n2 = this.ringLen, w = this.ringPos;
+      if (n2 && this.reverb) {
+        let q = w + this.spv; if (q >= n2) q -= n2;
+        l = r = ((this.ringL[w] + this.ringR[w] + this.ringL[q] + this.ringR[q]) * this.reverb) >> 9;
+      }
       for (let i = 0; i < NUM_VOICES; i++) {
         const smp = this.smp[i];
         if (!smp) continue;
@@ -409,6 +430,7 @@
       }
       this.l = l > 127 ? 127 : l < -128 ? -128 : l;
       this.r = r > 127 ? 127 : r < -128 ? -128 : r;
+      if (n2) { this.ringL[w] = this.l; this.ringR[w] = this.r; this.ringPos = w + 1 >= n2 ? 0 : w + 1; }
     }
   }
   Mp2kMixer.DELAY = 505; // サンプル(約 0.82 枚)
@@ -478,7 +500,7 @@
         else if (mf !== mx.frame) { if (mf === mx.frame + 1) mx.setFrame(mf); else { mx.seek(mf); mx.setFrame(mf); } }
         // 混ぜる周波数の刻みは実時間で進める(speed を掛けない = 速度を変えても音程はそのまま)
         if (mx.pcmFreq) {
-          this._mixPhase += mx.pcmFreq / Emu.GBA_RATE;
+          this._mixPhase += mx.spv / spf; // 画面 1 枚にちょうど spv 刻み(pcmFreq は名目の値で、実際の刻みとわずかにずれる)
           while (this._mixPhase >= 1) { this._mixPhase -= 1; mx.tick(); }
         } else { mx.l = 0; mx.r = 0; }
         // ドライバは FIFO A を右、B を左に使う。片方しか出していない曲は、出している側へ合わせる

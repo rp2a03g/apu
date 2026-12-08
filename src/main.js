@@ -4097,7 +4097,7 @@
   }
   function fileMetaForVideo(kind) {
     // 既定は鍵盤表示のタイトル(ファイル名のことが多いので拡張子は落とす)。ヘッダに曲名があればそちら
-    const m = { title: (kbdSourceName || '').replace(/\.(nsfe?|spc|kss|gbs|hes|vg[mz]|psf|minipsf|gsf|minigsf)$/i, ''), subtitle: '' };
+    const m = { title: (kbdSourceName || '').replace(/\.(nsfe?|spc|kss|gbs|hes|vg[mz]|psf|minipsf|gsf|minigsf|usf|miniusf)$/i, ''), subtitle: '' };
     if (kind === 'nsf' && loadedNsfHeader) { m.title = loadedNsfHeader.songName || m.title; m.subtitle = loadedNsfHeader.artist || ''; }
     else if (kind === 'spc' && loadedSpcHeader && loadedSpcHeader.id666) { const id = loadedSpcHeader.id666; m.title = id.songTitle || m.title; m.subtitle = id.gameTitle || ''; }
     else if (kind === 'gbs' && loadedGbsHeader) { m.title = loadedGbsHeader.title || m.title; m.subtitle = loadedGbsHeader.author || ''; }
@@ -4937,7 +4937,7 @@
   // (2026-09-23: スマホでは accept の絞り込みが無いので .nsf を選べてしまい、バイナリがそのまま
   //  エディタに流し込まれていた)。実体は initUnifiedSoundFileWindow 内で設定する
   let openSoundFileAndPlay = null;
-  const SOUND_FILE_EXTS = new Set(['nsf', 'nsfe', 'spc', 'kss', 'gbs', 'hes', 'vgm', 'vgz', 'psf', 'minipsf', 'psflib', 'gsf', 'minigsf', 'gsflib', 'zip', '7z', 'rar', 'rsn', 'lzh', 'lha', 'nes', 'fds', 'rom', 'mx1', 'mx2', 'dsk']);
+  const SOUND_FILE_EXTS = new Set(['nsf', 'nsfe', 'spc', 'kss', 'gbs', 'hes', 'vgm', 'vgz', 'psf', 'minipsf', 'psflib', 'gsf', 'minigsf', 'gsflib', 'usf', 'miniusf', 'usflib', 'zip', '7z', 'rar', 'rsn', 'lzh', 'lha', 'nes', 'fds', 'rom', 'mx1', 'mx2', 'dsk']);
   async function openMmlTextFile(file, handle, extraFiles) {
     if (!file) return false;
     const ext = file.name.split('.').pop().toLowerCase();
@@ -8859,21 +8859,29 @@
   // ★この枠には GSF(GBA)も載る(psfKind === 'gsf')。GSF も「曲データ入りのプログラムを CPU ごと走らせ、ドライバが RAM に持つ
   //   声を読む」形式で、声の表を PS1 と同じ形にしてある(src/emulator/gbaMp2k.js)。画面の部品(ボタン、行 PX<n>、割当、ドラムパッド)は
   //   PSF と共有し、違うところ(読み込み・取り込み・再生プレイヤー・変換器・フレームレート)だけ下の関数で切り替える
-  let psfKind = 'psf';           // 'psf' | 'gsf'
+  // ★USF(N64。psfKind === 'usf')も同じ枠。声は RSP へ渡る音の命令表から読む(src/emulator/n64Alist.js、usfCapture.js)。
+  //   声の表は PS1 と同じ並びなので、スナップショットの読み方は PSF のまま。命令表の書式が分からない曲は再生だけ
+  let psfKind = 'psf';           // 'psf' | 'gsf' | 'usf'
+  let psfInfoResync = null;      // ファイル情報ペインの見出しを付け直す(形式は中身を読むまで分からないので、見分けた後に呼ぶ)
   const psfIsGsf = () => psfKind === 'gsf';
-  const psfConv = () => (psfIsGsf() ? MML.GSF2MML : MML.PSF2MML);
-  const psfFrameRate = () => (psfIsGsf() ? MML.Emu.GbaSound.FRAME_RATE : 60);
+  const psfIsUsf = () => psfKind === 'usf';
+  const psfConv = () => (psfIsUsf() ? MML.USF2MML : psfIsGsf() ? MML.GSF2MML : MML.PSF2MML);
+  // USF の 1 枚の長さはサンプルレートで決まる(usfCapture.js と同じ式。取り込みが始まるまでは info から求める)
+  const usfRateOf = (info) => { try { const d = new DataView(info.state.buffer, info.state.byteOffset); return Math.round(48681812 / ((d.getUint32(MML.USF.STATE.AI_REG + 16, true) & 0x3FFF) + 1)); } catch (e) { return 32000; } };
+  const usfFrameRateOf = (info) => { const r = usfRateOf(info); return r / Math.max(1, Math.round(r / 60)); };
+  const psfFrameRate = () => (psfIsUsf() ? (loadedPsfInfo ? usfFrameRateOf(loadedPsfInfo) : 60) : psfIsGsf() ? MML.Emu.GbaSound.FRAME_RATE : 60);
   const psfSnapshotOf = (snap, cap) => (psfIsGsf() ? MML.Emu.snapshotMp2k(snap, psfSampleBank, cap.waves) : MML.Emu.snapshotPsx(snap, psfSampleBank));
-  const psfCaptureFull = (info, opt, onProgress) => (psfIsGsf() ? MML.Emu.captureGsfSongAsync : MML.Emu.capturePsfSongAsync)(info, opt, onProgress);
-  const psfAudioRate = () => (psfIsGsf() ? MML.Emu.GBA_RATE : 44100);
-  const psfLabel = () => (psfIsGsf() ? 'GSF' : 'PSF');
+  const psfCaptureFull = (info, opt, onProgress) => (psfIsUsf() ? MML.Emu.captureUsfSongAsync : psfIsGsf() ? MML.Emu.captureGsfSongAsync : MML.Emu.capturePsfSongAsync)(info, opt, onProgress);
+  const psfAudioRate = () => (psfIsUsf() ? usfRateOf(loadedPsfInfo) : psfIsGsf() ? MML.Emu.GBA_RATE : 44100);
+  const psfLabel = () => (psfIsUsf() ? 'USF' : psfIsGsf() ? 'GSF' : 'PSF');
 
   function psfTagLine(label, v) { return v ? `${label}${v}\n` : ''; }
 
   function renderPsfHeader(info) {
     const t = info.tags || {};
     let out = '';
-    if (psfIsGsf()) out += `GSF  entry=${toHex(info.entry >>> 0, 8)}  ROM ${(info.rom.length / 1024).toFixed(0)}KB${info.multiboot ? '  multiboot' : ''}\n`;
+    if (psfIsUsf()) out += `USF  ROM ${info.rom.pages.size * 64}KB  RAM ${info.rdramSize >>> 20}MB  ${usfRateOf(info)}Hz${info.enableCompare ? '  compare' : ''}${info.enableFifoFull ? '  FIFOfull' : ''}\n`;
+    else if (psfIsGsf()) out += `GSF  entry=${toHex(info.entry >>> 0, 8)}  ROM ${(info.rom.length / 1024).toFixed(0)}KB${info.multiboot ? '  multiboot' : ''}\n`;
     else out += `PSF1  PC=${toHex(info.pc >>> 0, 8)}  SP=${toHex(info.sp >>> 0, 8)}  ${info.refresh}Hz\n`;
     if (info.libs && info.libs.length) out += T('_lib        : {libs}', { libs: info.libs.join(', ') }) + '\n';
     out += psfTagLine(T('曲名        : '), t.title);
@@ -8881,7 +8889,7 @@
     out += psfTagLine(T('アーティスト: '), t.artist);
     out += psfTagLine(T('年          : '), t.year);
     out += psfTagLine(T('著作権      : '), t.copyright);
-    out += psfTagLine(T('リッパー    : '), t.psfby || t.ripper);
+    out += psfTagLine(T('リッパー    : '), t.psfby || t.usfby || t.ripper);
     if (info.lengthMs != null) out += T('長さ        : {len} 秒 + フェード {fade} 秒', { len: (info.lengthMs / 1000).toFixed(1), fade: ((info.fadeMs || 0) / 1000).toFixed(1) }) + '\n';
     psfFileHeaderEl.innerHTML = '';
     const pre = document.createElement('div');
@@ -8899,12 +8907,13 @@
     psfCaptureMirror = null; psfSampleBank = null;
     const bytes = new Uint8Array(await file.arrayBuffer());
     // 中身で見分ける(PSF の容器の版番号が 0x22 なら GSF)。割当の既定は形式で名前が変わるので、見分けてから登録する
-    psfKind = (MML.GSF && MML.GSF.isGsf(bytes)) ? 'gsf' : 'psf';
+    psfKind = (MML.USF && MML.USF.isUsf(bytes)) ? 'usf' : (MML.GSF && MML.GSF.isGsf(bytes)) ? 'gsf' : 'psf';
     if (MML.UI.setPsxRowKind) MML.UI.setPsxRowKind(psfKind);
+    if (psfInfoResync) psfInfoResync();
     psfSetPlanDefaults(); // 新ファイル: チャンネル割当をリセットして既定割当(先頭8ボイス→N163)を登録
     setKbdSource('psf', file.name);
     try {
-      const info = await (psfIsGsf() ? MML.GSF.load : MML.PSF.load)(bytes, psfSiblingResolver);
+      const info = await (psfIsUsf() ? MML.USF.load : psfIsGsf() ? MML.GSF.load : MML.PSF.load)(bytes, psfSiblingResolver);
       loadedPsfInfo = info;
       renderPsfHeader(info);
       // タグの長さ(+フェード)を再生時間欄へ。フェード分は再生側の FADE_SEC が別に足すので長さだけ入れる
@@ -9214,6 +9223,24 @@
     return (info.length ? '<div>' + info.map(escapeHtmlPsf).join('<br>') + '</div>' : '') +
       (parts.length ? '<div class="error">' + parts.map(escapeHtmlPsf).join('<br>') + '</div>' : '');
   }
+  // USF: 取り込みの結果のお知らせ(声をまだ読めないことと、エミュレーションの不具合の印)
+  function usfStatusNotice(cap) {
+    if (!cap) return '';
+    const parts = [], st = cap.status;
+    // 混ぜ直せるか(src/emulator/usfMixer.js の canMix と同じ決まり)
+    const smp = cap.samples || [];
+    const canMix = smp.length > 0 && smp.filter(s => s && s.cut).length * 2 < smp.length;
+    const info = [canMix
+      ? T('USF(NINTENDO64): 行をミュート・音量変更している間と速度を変えている間は、声を自前で混ぜ直した音になります(残響が無いなど、少し違う音です)。')
+      : T('USF(NINTENDO64): この曲は行ごとのミュート・音量が効きません(全部の行をミュートすると消えます)。速度を変えると音程も変わります。')];
+    if (st && (st.alist === 'unknown' || st.alist === 'none')) info.push(T('この曲の音の命令表はまだ読めない書式のため、鍵盤・ロール・MML 変換には何も出ません(再生と WAV 書き出しはできます)。'));
+    if (st && st.droppedVoices) parts.push(T('同時に鳴る声が 24 本を超えたため、一部の声は鍵盤・ロール・MML 変換に出ていません。'));
+    if (st && st.stalled) parts.push(T('途中で音が出なくなりました(エミュレーションが止まった可能性があります)。'));
+    if (st && st.undef) parts.push(T('未定義命令を {n} 回実行しました(再生が正しくない可能性があります)。', { n: st.undef }));
+    if (st && (st.rspUnimpl || st.rspOverrun)) parts.push(T('RSP の未実装命令を {n} 回実行しました(再生が正しくない可能性があります)。', { n: st.rspUnimpl + st.rspOverrun }));
+    return '<div>' + info.map(escapeHtmlPsf).join('<br>') + '</div>' +
+      (parts.length ? '<div class="error">' + parts.map(escapeHtmlPsf).join('<br>') + '</div>' : '');
+  }
   function escapeHtmlPsf(str) {
     return String(str).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   }
@@ -9243,7 +9270,7 @@
     const captureDuration = duration + FADE_SEC;
     const totalFrames = Math.ceil(captureDuration * fps);
 
-    const player = new (psfIsGsf() ? MML.Audio.GsfReplayStreamPlayer : MML.Audio.PsfReplayStreamPlayer)(audioCtx);
+    const player = new (psfIsUsf() ? MML.Audio.UsfReplayStreamPlayer : psfIsGsf() ? MML.Audio.GsfReplayStreamPlayer : MML.Audio.PsfReplayStreamPlayer)(audioCtx);
     player._baseGain = player.gainNode.gain.value;
     attachAssignPreview(player);
     endFadeActive = false;
@@ -9301,7 +9328,7 @@
     let loaded = false;
     const t0 = performance.now();
 
-    (psfIsGsf() ? MML.Emu.captureGsfSongWorkerAsync : MML.Emu.capturePsfSongWorkerAsync)(loadedPsfInfo, {
+    (psfIsUsf() ? MML.Emu.captureUsfSongWorkerAsync : psfIsGsf() ? MML.Emu.captureGsfSongWorkerAsync : MML.Emu.capturePsfSongWorkerAsync)(loadedPsfInfo, {
       durationSeconds: captureDuration,
       regsOnly: true,
       shouldCancel: () => myToken !== psfRollToken,
@@ -9336,7 +9363,7 @@
       synthDrumEnsure();
       refreshDrumPanel();
       scheduleDpcmCostUpdate();
-      const notice = psfIsGsf() ? gsfStatusNotice(cap) : psfBiosNotice(cap.bios);
+      const notice = psfIsUsf() ? usfStatusNotice(cap) : psfIsGsf() ? gsfStatusNotice(cap) : psfBiosNotice(cap.bios);
       if (notice) psfFileStatusEl.insertAdjacentHTML('beforeend', notice);
       console.info(`[psf] キャプチャ完了 ${((performance.now() - t0) / 1000).toFixed(1)}s / 曲長 ${captureDuration}s, サンプル ${cap.samples.length}`);
     }).catch((e) => {
@@ -9378,18 +9405,18 @@
     // GSF は音源のレート(約 36792Hz)のまま書き出す。行のミュート・音量をいじっている時は、取り込みの記録を
     // 再生中と同じ規則で鳴らし直す(標準ドライバの曲なら PCM の声 1 本ずつに効く。gsf-stream-player.js)
     let chans = [cap.audioL, cap.audioR];
-    if (psfIsGsf()) {
+    if (psfIsGsf() || psfIsUsf()) {
       const m = (mute.expansion && mute.expansion.psx) || [];
       const volCfg = getChannelVolumeConfig();
       const v = (volCfg && volCfg.expansion && volCfg.expansion.psx) || [];
       if (m.some(Boolean) || v.some(x => x !== undefined && x !== 1)) {
         const frames = vgmPoolModes.psx === 'phys' ? null : psfLaneFrames(vgmPoolModes.psx);
-        const r = MML.Audio.GsfReplayStreamPlayer.renderOffline(cap, { mute: m, vol: v, laneFrames: frames ? (f) => frames[f] || null : null });
+        const r = (psfIsUsf() ? MML.Audio.UsfReplayStreamPlayer : MML.Audio.GsfReplayStreamPlayer).renderOffline(cap, { mute: m, vol: v, laneFrames: frames ? (f) => frames[f] || null : null });
         chans = [r.left, r.right];
       }
     }
     const filename = await downloadExportAudio(base, chans, Math.round(psfAudioRate()), 1.0, psfFileStatusEl);
-    psfFileStatusEl.innerHTML = '<div class="ok">' + T('書き出し完了: {file}', { file: filename }) + '</div>' + (psfIsGsf() ? gsfStatusNotice(cap) : psfBiosNotice(cap.bios));
+    psfFileStatusEl.innerHTML = '<div class="ok">' + T('書き出し完了: {file}', { file: filename }) + '</div>' + (psfIsUsf() ? usfStatusNotice(cap) : psfIsGsf() ? gsfStatusNotice(cap) : psfBiosNotice(cap.bios));
   }
 
   async function runPsf2Mml() {
@@ -9409,7 +9436,7 @@
       await synthDrumEnsure();
       const planOpt = planConvertOptions();
       const maps = psfConvertMaps();
-      result = await (psfIsGsf() ? MML.GSF2MML.fromGsf : MML.PSF2MML.fromPsf)(loadedPsfInfo, duration, {
+      result = await (psfIsUsf() ? MML.USF2MML.fromUsf : psfIsGsf() ? MML.GSF2MML.fromGsf : MML.PSF2MML.fromPsf)(loadedPsfInfo, duration, {
         bpm: manualBpm, cmd: MML.UI.ConvertSettings.get(), onProgress: makeCaptureProgress(psfFileStatusEl),
         poolMode: vgmPoolModes.psx,
         channelMap: maps.channelMap, tone: maps.tone, vrc7Inst: maps.vrc7Inst, merge: maps.merge || null, copies: maps.copies || null, chord: maps.chord || null,
@@ -9439,7 +9466,7 @@
     psfFileStatusEl.innerHTML =
       '<div class="ok">' + T('MML変換完了 ({mode} {bpm} BPM、音源: {chips}) → MMLエディタに出力{borrow}{ignored}',
         { mode: manualBpm ? T('指定') : T('推定'), bpm: result.bpm, chips: (result.chips || []).join(', '), borrow: borrowNote, ignored: '' }) + '</div>' +
-      dpcmMsg + (psfIsGsf() ? gsfStatusNotice(result) : psfBiosNotice(result.bios)) + renderTuning(result.tuning) + renderPitchCheck(result.pitchCheck);
+      dpcmMsg + (psfIsUsf() ? usfStatusNotice(result) : psfIsGsf() ? gsfStatusNotice(result) : psfBiosNotice(result.bios)) + renderTuning(result.tuning) + renderPitchCheck(result.pitchCheck);
     rangeStartSec = 0;
     rangeEndSec = null;
     prepareMmlStream(true);
@@ -10530,7 +10557,7 @@
     // (2026-09-10。要素そのものは #soundFileControls の中に作ったままで、親だけを移す)。
     function syncKeyboardFileInfo(format) {
       if (!keyboardDisplay.setFileInfo) return;
-      const title = (format === 'psf' && psfIsGsf()) ? 'ヘッダ情報 (GSF: Game Boy Advance)' : FORMAT_INFO_TITLE[format];
+      const title = (format === 'psf' && psfIsUsf()) ? 'ヘッダ情報 (USF: NINTENDO64)' : (format === 'psf' && psfIsGsf()) ? 'ヘッダ情報 (GSF: Game Boy Advance)' : FORMAT_INFO_TITLE[format];
       const history = MML.UI.MmlHistory.element(); // MMLの版履歴(常に一番下。サウンドファイルを開いていなくても出す)
       if (!title) { keyboardDisplay.setFileInfo('ファイル情報', [history]); return; }
       const nodes = [
@@ -10549,6 +10576,7 @@
       });
       syncKeyboardFileInfo(format);
     }
+    psfInfoResync = () => syncKeyboardFileInfo('psf');
     syncKeyboardFileInfo('none'); // 起動直後: サウンドファイルは無いがMMLの版履歴は出す
 
     // サウンドファイルを開いたら鍵盤表示を出す(旧「サウンドファイルを開く」ウィンドウの
@@ -10594,7 +10622,7 @@
     // アーカイブ内エントリのフォーマットは拡張子で決めるが、gzip(.vgz)は各loadXxxFile側が
     // 中身で判別する。
     // .psflib は曲ではなく _lib で参照される共通部品なので曲リストには載せない(PSF.load が名前で引く)
-    const ARCHIVE_EXTS = ['nsf', 'nsfe', 'spc', 'kss', 'gbs', 'hes', 'vgm', 'vgz', 'psf', 'minipsf', 'gsf', 'minigsf'];
+    const ARCHIVE_EXTS = ['nsf', 'nsfe', 'spc', 'kss', 'gbs', 'hes', 'vgm', 'vgz', 'psf', 'minipsf', 'gsf', 'minigsf', 'usf', 'miniusf'];
     const archiveBarEl = document.getElementById('archiveBar');
     const archiveTrackBarEl = document.getElementById('archiveTrackBar');
     const archiveNameEl = document.getElementById('archiveName');
@@ -10882,7 +10910,7 @@
       // CD イメージ(.cue / .ccd とデータのファイル)は、目次の側を開く
       const toc = files.find(fl => ext(fl) === 'cue') || files.find(fl => ext(fl) === 'ccd');
       if (toc) return toc;
-      return files.find(fl => ext(fl) !== 'psflib' && ext(fl) !== 'gsflib' && ext(fl) !== 'dmc') || files[0];
+      return files.find(fl => ext(fl) !== 'psflib' && ext(fl) !== 'gsflib' && ext(fl) !== 'usflib' && ext(fl) !== 'dmc') || files[0];
     }
     function makeFileListSiblingResolver(files) {
       const list = Array.from(files || []);
@@ -10958,6 +10986,11 @@
       if (ext === 'nsfe') ext = 'nsf'; // NSFe(チャンク形式のNSF拡張。素のNSFへの変換はloadNsfFile→MML.NSF.normalize)
       if (ext === 'minipsf') ext = 'psf'; // _lib を参照する小さな PSF(中身の形式は同じ)
       if (ext === 'gsf' || ext === 'minigsf') ext = 'psf'; // GSF(GBA)は PSF と同じ枠で開く(中身で見分ける。loadPsfFile)
+      if (ext === 'usf' || ext === 'miniusf') ext = 'psf'; // USF(N64)も同じ枠
+      if (ext === 'usflib') {
+        alert(T('.usflib は曲ではなく共通部品です。.miniusf と一緒に選ぶか、zip のまま開いてください。'));
+        return false;
+      }
       if (ext === 'gsflib') {
         alert(T('.gsflib は曲ではなく共通部品です。.minigsf と一緒に選ぶか、zip のまま開いてください。'));
         return false;

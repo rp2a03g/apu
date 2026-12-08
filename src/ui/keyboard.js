@@ -585,7 +585,8 @@
     // VGM のプール式チップはドライバが見えないので、代わりに「音色」(音色×声部のレーン。Emu.PoolToneVoicer)を先頭に足す
     // ★PX の行には GSF(GBA)の声も載る(main.js が UI.setPsxRowKind('gsf') で切り替える。src/emulator/gbaMp2k.js)。
     //   その時は見出しと、声そのまま表示の行名(PCM の声 12 本 + PSG 4 声)が変わる
-    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
+    //   USF(N64)も同じ行('usf')。声はまだ読んでいないので見出しだけ変わる
+    { get header() { return psxRowKind === 'gsf' ? 'Game Boy Advance (MP2k + PSG)' : psxRowKind === 'usf' ? 'NINTENDO64 (RSP)' : 'SPU (CXD2922 , PlayStation)'; }, prefix: 'PX',
       name: (id) => { const n = +id.slice(2) - 1; return (psxRowKind === 'gsf' && GBA_ROW_NAMES[n]) || 'V' + n; }, pool: 'psx', poolModes: ['track', 'logical', 'phys'] },
     { header: 'QSound (DL-1425 , Capcom CPS2)', prefix: 'QS', name: (id) => 'PCM' + id.slice(2), pool: 'qsound', poolModes: ['tone', 'logical', 'phys'] },
     { header: 'CPS3 (Capcom CP System III)', prefix: 'C3', name: (id) => 'PCM' + id.slice(2), pool: 'cps3', poolModes: ['tone', 'logical', 'phys'] },
@@ -9257,7 +9258,7 @@
   }
 
   UI.KeyboardDisplay = KeyboardDisplay;
-  UI.setPsxRowKind = (kind) => { psxRowKind = kind === 'gsf' ? 'gsf' : 'psf'; };
+  UI.setPsxRowKind = (kind) => { psxRowKind = (kind === 'gsf' || kind === 'usf') ? kind : 'psf'; };
   UI.PIANO_KEY_LEN = PIANO_KEY_LEN; // 動画書き出し(src/video/videoExport.js)の鍵盤の厚み
   UI.buildRollTracksFromRegSnapshots = buildRollTracksFromRegSnapshotsPure; // roll-builders.js(Worker)用
   UI.NoteTimelineBuilder = NoteTimelineBuilder; // ライブ表示(追記)の検証(tools/headless/live-roll-test.js)用
